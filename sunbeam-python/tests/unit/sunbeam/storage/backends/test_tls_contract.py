@@ -36,6 +36,9 @@ class TLSField:
     is_secret: bool = False
     is_path: bool = False
 
+    #: Other settings the field is only valid with, as (alias, value) pairs.
+    requires: tuple[tuple[str, str], ...] = ()
+
     @property
     def alias(self) -> str:
         """Return the charm configuration alias."""
@@ -63,6 +66,15 @@ TLS_FIELDS = (
     TLSField("fujitsueternusdx", "fujitsu_private_key_path", is_path=True),
     TLSField("ibmgpfs", "gpfs_private_key", is_path=True),
     TLSField("ibmgpfs", "gpfs_hosts_key_file", is_path=True),
+    TLSField(
+        "purestorage",
+        "replication_driver_ssl_cert",
+        requires=(
+            ("replication-target-name", "target"),
+            ("replication-target-address", "192.0.2.20"),
+            ("replication-target-api-token", "target-token"),
+        ),
+    ),
 )
 
 CERTIFICATE_FIELDS = tuple(
@@ -72,14 +84,15 @@ CERTIFICATE_FIELDS = tuple(
 )
 
 
-def _certificate_config(backend_name, model, alias, content):
+def _certificate_config(backend_name, model, alias, content, requires=()):
     """Provide required backend parameters alongside certificate input."""
     protocols = {"dellpowerflex": "scaleio"}
     values = {
         "san-ip": "192.0.2.10",
         "protocol": protocols.get(backend_name, "iscsi"),
-        alias: content,
+        **dict(requires),
     }
+    values[alias] = content
     for field, info in model.model_fields.items():
         if info.is_required():
             values.setdefault(field.replace("_", "-"), "test-value")
@@ -101,7 +114,9 @@ def test_certificate_model_preserves_valid_pem(contract, kind, pem_certificates)
     }[kind]
     model = _backend(contract.backend).config_type()
     config = model.model_validate(
-        _certificate_config(contract.backend, model, contract.alias, content)
+        _certificate_config(
+            contract.backend, model, contract.alias, content, contract.requires
+        )
     )
     assert config.model_dump(by_alias=True)[contract.alias] == content
 
@@ -123,7 +138,9 @@ def test_certificate_model_rejects_invalid_pem(contract, invalid, pem_certificat
     model = _backend(contract.backend).config_type()
     with pytest.raises(ValidationError, match="PEM-encoded certificate"):
         model.model_validate(
-            _certificate_config(contract.backend, model, contract.alias, content)
+            _certificate_config(
+                contract.backend, model, contract.alias, content, contract.requires
+            )
         )
     with pytest.raises(ValueError, match="PEM-encoded certificate"):
         basemodel_validator(model)(contract.field)(content)
@@ -134,7 +151,9 @@ def test_certificate_model_accepts_unset_field(contract):
     """Optional certificate input may remain unset."""
     model = _backend(contract.backend).config_type()
     config = model.model_validate(
-        _certificate_config(contract.backend, model, contract.alias, None)
+        _certificate_config(
+            contract.backend, model, contract.alias, None, contract.requires
+        )
     )
     assert getattr(config, contract.field) is None
 
@@ -167,7 +186,11 @@ def test_registered_cli_rejects_invalid_certificate(
         ),
     ):
         config = _certificate_config(
-            contract.backend, backend.config_type(), contract.alias, "invalid"
+            contract.backend,
+            backend.config_type(),
+            contract.alias,
+            "invalid",
+            contract.requires,
         )
         arguments = [backend.backend_type, "tls-test"]
         for alias, value in config.items():
