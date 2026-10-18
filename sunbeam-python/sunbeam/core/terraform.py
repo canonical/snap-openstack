@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import subprocess
 import threading
 import uuid
@@ -35,6 +36,7 @@ from sunbeam.versions import VarMap
 
 LOG = logging.getLogger(__name__)
 TERRAFORM_APPLY_TIMEOUT = 1200  # 20 minutes
+TERRAFORM_INTERRUPT_GRACE = 60
 _TF_UI_EVENT_TYPES = {
     "apply_start",
     "apply_complete",
@@ -969,6 +971,8 @@ class TerraformHelper:
 
         Reads stdout line-by-line, parses JSON events, and reports them.
         Reads stderr in a separate thread to avoid pipe buffer deadlock.
+        A watchdog timer interrupts terraform (SIGINT, then SIGKILL after
+        TERRAFORM_INTERRUPT_GRACE) once ``timeout`` seconds have elapsed.
         """
         LOG.debug("Running command %s with cwd: %s", " ".join(cmd), self.path)
 
@@ -995,18 +999,38 @@ class TerraformHelper:
         if process.stdout is None:
             raise TerraformException("stdout pipe not available")
 
-        with contextlib.ExitStack() as stack:
-            if reporter is not None and hasattr(reporter, "__enter__"):
-                stack.enter_context(reporter)  # type: ignore[arg-type]
-            for line in process.stdout:
-                line = line.rstrip("\n")
-                if not line:
-                    continue
-                event = self._parse_terraform_event(line, state_lock_flag, diagnostics)
-                if event is not None and reporter is not None:
-                    reporter.report(event)
+        timed_out = threading.Event()
 
-        process.wait(timeout=timeout)
+        def _interrupt():
+            timed_out.set()
+            LOG.warning("Terraform exceeded %ss, interrupting it", timeout)
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=TERRAFORM_INTERRUPT_GRACE)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+        watchdog = threading.Timer(timeout, _interrupt)
+        watchdog.daemon = True
+        watchdog.start()
+
+        try:
+            with contextlib.ExitStack() as stack:
+                if reporter is not None and hasattr(reporter, "__enter__"):
+                    stack.enter_context(reporter)  # type: ignore[arg-type]
+                for line in process.stdout:
+                    line = line.rstrip("\n")
+                    if not line:
+                        continue
+                    event = self._parse_terraform_event(
+                        line, state_lock_flag, diagnostics
+                    )
+                    if event is not None and reporter is not None:
+                        reporter.report(event)
+
+            process.wait()
+        finally:
+            watchdog.cancel()
         stderr_thread.join(timeout=10)
         stderr_output = "".join(stderr_lines)
         diagnostic_output = "\n".join(diagnostics)
@@ -1015,22 +1039,56 @@ class TerraformHelper:
         if stderr_output:
             LOG.debug("stderr: %s", stderr_output)
 
-        if process.returncode != 0:
-            if diagnostic_output or stderr_output:
-                LOG.error(
-                    "Terraform diagnostics: %s", diagnostic_output or stderr_output
-                )
-            if state_lock_flag[0] or "remote state already locked" in stderr_output:
-                message = f"terraform command failed (state locked): {' '.join(cmd)}"
-                if diagnostic_output:
-                    message = f"{message}\n{diagnostic_output}"
-                raise TerraformStateLockedException(message)
-            message = f"terraform command failed: {' '.join(cmd)}"
+        self._raise_on_failure(
+            cmd,
+            process.returncode,
+            timeout,
+            timed_out=timed_out.is_set(),
+            state_locked=state_lock_flag[0],
+            diagnostic_output=diagnostic_output,
+            stderr_output=stderr_output,
+        )
+
+    @staticmethod
+    def _raise_on_failure(
+        cmd: list[str],
+        returncode: int,
+        timeout: int,
+        *,
+        timed_out: bool,
+        state_locked: bool,
+        diagnostic_output: str,
+        stderr_output: str,
+    ) -> None:
+        """Raise the TerraformException matching a failed terraform command.
+
+        Does nothing when ``returncode`` is 0.
+        """
+        if returncode == 0:
+            return
+
+        if timed_out:
+            message = (
+                f"terraform command timed out after {timeout}s and was "
+                f"interrupted: {' '.join(cmd)}"
+            )
             if diagnostic_output:
                 message = f"{message}\n{diagnostic_output}"
-            elif stderr_output:
-                message = f"{message}\nstderr: {stderr_output}"
-            raise TerraformException(message)
+            raise TerraformException(f"{message}\nstderr: {stderr_output}")
+
+        if diagnostic_output or stderr_output:
+            LOG.error("Terraform diagnostics: %s", diagnostic_output or stderr_output)
+        if state_locked or "remote state already locked" in stderr_output:
+            message = f"terraform command failed (state locked): {' '.join(cmd)}"
+            if diagnostic_output:
+                message = f"{message}\n{diagnostic_output}"
+            raise TerraformStateLockedException(message)
+        message = f"terraform command failed: {' '.join(cmd)}"
+        if diagnostic_output:
+            message = f"{message}\n{diagnostic_output}"
+        elif stderr_output:
+            message = f"{message}\nstderr: {stderr_output}"
+        raise TerraformException(message)
 
 
 class TerraformInitStep(BaseStep):
