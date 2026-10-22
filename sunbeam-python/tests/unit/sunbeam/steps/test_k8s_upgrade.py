@@ -26,7 +26,7 @@ def step(basic_deployment, basic_client, basic_manifest, basic_jhelper):
 
 
 class TestK8SCharmUpgradeStepIsSkip:
-    @pytest.mark.parametrize("track", ["1.32", "1.36"])
+    @pytest.mark.parametrize("track", ["1.36"])
     def test_explicit_supported_track_with_new_default(
         self, step, basic_jhelper, basic_manifest, step_context, track
     ):
@@ -38,6 +38,21 @@ class TestK8SCharmUpgradeStepIsSkip:
         )
         assert step.is_skip(step_context).result_type == ResultType.COMPLETED
         assert step._decision.effective_channel == f"{track}/edge"
+
+    def test_explicit_below_minimum_track_fails(
+        self, step, basic_jhelper, basic_manifest, step_context
+    ):
+        basic_jhelper.get_application.return_value = Mock(
+            charm_rev=100, charm_channel="1.32/stable", base=None
+        )
+        basic_manifest.find_charm.return_value = Mock(
+            channel="1.32/edge", revision=None
+        )
+
+        result = step.is_skip(step_context)
+
+        assert result.result_type == ResultType.FAILED
+        assert "below minimum supported track" in result.message
 
     def test_skip_when_application_not_deployed(
         self, step, basic_jhelper, step_context
@@ -52,10 +67,10 @@ class TestK8SCharmUpgradeStepIsSkip:
     def test_skip_when_already_at_pinned_revision(
         self, step, basic_jhelper, basic_manifest, step_context
     ):
-        app = Mock(charm_rev=100, charm_channel="1.32/stable", base=None)
+        app = Mock(charm_rev=100, charm_channel="1.36/stable", base=None)
         basic_jhelper.get_application.return_value = app
         basic_manifest.find_charm.return_value = Mock(
-            channel="1.32/stable", revision=100
+            channel="1.36/stable", revision=100
         )
 
         result = step.is_skip(step_context)
@@ -66,10 +81,10 @@ class TestK8SCharmUpgradeStepIsSkip:
     def test_not_skipped_when_revision_differs_from_pinned(
         self, step, basic_jhelper, basic_manifest, step_context
     ):
-        app = Mock(charm_rev=99, charm_channel="1.32/stable", base=None)
+        app = Mock(charm_rev=99, charm_channel="1.36/stable", base=None)
         basic_jhelper.get_application.return_value = app
         basic_manifest.find_charm.return_value = Mock(
-            channel="1.32/stable", revision=100
+            channel="1.36/stable", revision=100
         )
 
         result = step.is_skip(step_context)
@@ -207,28 +222,28 @@ class TestK8SCharmUpgradeStepIsSkip:
     def test_fails_for_track_change(
         self, step, basic_jhelper, basic_manifest, step_context
     ):
-        """When the channel track changes (e.g. 1.31 -> 1.32), return FAILED."""
-        app = Mock(charm_rev=100, charm_channel="1.31/stable", base=None)
+        """When the channel track changes (e.g. 1.35 -> 1.36), return FAILED."""
+        app = Mock(charm_rev=100, charm_channel="1.35/stable", base=None)
         basic_jhelper.get_application.return_value = app
         basic_manifest.find_charm.return_value = Mock(
-            channel="1.32/stable", revision=None
+            channel="1.36/stable", revision=None
         )
 
         result = step.is_skip(step_context)
 
         assert result.result_type == ResultType.FAILED
         assert "track change" in result.message
-        assert "1.31" in result.message
-        assert "1.32" in result.message
+        assert "1.35" in result.message
+        assert "1.36" in result.message
 
     def test_not_skipped_for_risk_change(
         self, step, basic_jhelper, basic_manifest, step_context
     ):
         """When only the risk level changes (same track), proceed with --channel."""
-        app = Mock(charm_rev=100, charm_channel="1.32/stable", base=None)
+        app = Mock(charm_rev=100, charm_channel="1.36/stable", base=None)
         basic_jhelper.get_application.return_value = app
         basic_manifest.find_charm.return_value = Mock(
-            channel="1.32/edge", revision=None
+            channel="1.36/edge", revision=None
         )
 
         result = step.is_skip(step_context)

@@ -38,15 +38,13 @@ jobs:
     needs: build
     name: Functional test (Kubernetes ${{ matrix.k8s-track }})
     if: github.repository == 'canonical/snap-openstack'
-    runs-on: [self-hosted, large, noble, x64]
+    runs-on: [self-hosted, large, resolute, x64]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - k8s-track: "1.32"
-            k8s-channel: 1.32/stable
           - k8s-track: "1.36"
-            k8s-channel: 1.36/candidate
+            k8s-channel: 1.36/stable
             juju-cli-channel: 3.6/edge
     env:
       K8S_TRACK: ${{ matrix.k8s-track }}
