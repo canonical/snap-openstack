@@ -5,10 +5,10 @@ import logging
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import click
-import httpx
+import httpx2 as httpx
 import yaml
 from packaging.version import Version
 from rich.console import Console
@@ -599,7 +599,7 @@ class DeleteClusterAPI(BaseStep):
         # so workaround by using client request
         # client request expects resource name for delete operation,
         # as a workaround pass empty string
-        capi_label_selector = {"clusterctl.cluster.x-k8s.io": None}
+        capi_label_selector: dict[str, Any] = {"clusterctl.cluster.x-k8s.io": None}
         self.kube._client.request(
             "delete",
             res=apiextensions_v1.CustomResourceDefinition,

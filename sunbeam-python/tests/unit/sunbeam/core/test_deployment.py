@@ -49,7 +49,7 @@ core:
 def deployment(mocker, snap):
     mocker.patch.object(manifest_mod, "Snap", return_value=snap)
     mocker.patch.object(deployment_mod, "Snap", return_value=snap)
-    snap_config = {"deployment.risk": "stable", "deployment.version": "2026.1"}
+    snap_config = {"deployment.risk": "stable", "deployment.version": "2026.2"}
     snap.config.get.side_effect = snap_config.__getitem__
     with patch("sunbeam.core.deployment.Deployment") as p:
         dep = p(name="", url="", type="")
@@ -281,14 +281,14 @@ class TestDeployment:
     def test_stable_manifest_is_consistent_before_and_after_save(
         self, deployment: Deployment, snap, step_context
     ):
-        bundled_manifest = snap.paths.snap / "etc/manifests/2026.1/stable.yml"
+        bundled_manifest = snap.paths.snap / "etc/manifests/2026.2/stable.yml"
         bundled_manifest.parent.mkdir(parents=True)
         bundled_manifest.write_text(
             "core:\n"
             "  software:\n"
             "    charms:\n"
             "      openstack-hypervisor:\n"
-            "        channel: 2026.1/stable\n"
+            "        channel: 2026.2/stable\n"
             "      role-distributor:\n"
             "        channel: latest/stable\n"
         )
@@ -312,7 +312,7 @@ class TestDeployment:
 
         assert before_save == after_save
         assert after_save.core.software.charms["openstack-hypervisor"].channel == (
-            "2026.1/stable"
+            "2026.2/stable"
         )
         assert after_save.core.software.charms["role-distributor"].channel == (
             "latest/stable"

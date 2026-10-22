@@ -13,44 +13,51 @@ def determine_version() -> str:
 
     try:
         snap = Snap()
-        risk = str(snap.config.get("deployment.version"))
+        version = str(snap.config.get("deployment.version"))
     except Exception:
-        risk = "2026.1"
+        version = "2026.2"
+    return version
+
+
+@cache
+def determine_risk() -> str:
+    # This function could be expanded to determine risk dynamically
+    from snaphelpers import Snap
+
+    try:
+        snap = Snap()
+        risk = str(snap.config.get("deployment.risk"))
+    except Exception:
+        risk = "beta"
     return risk
 
 
-def _deployment_openstack_channel(version: str) -> str:
-    """Use the same deployment risk as the bundled manifest."""
-    from snaphelpers import NotASnapError, Snap
-    from snaphelpers._ctl import SnapCtlError
-
-    from sunbeam.core.common import RiskLevel, infer_risk
-
-    try:
-        risk = infer_risk(Snap())
-    except (NotASnapError, SnapCtlError):
-        risk = RiskLevel.STABLE
-    return f"{version}/{risk}"
+def determine_channel() -> str:
+    """Return the default OpenStack charm channel for this deployment."""
+    return f"{determine_version()}/{determine_risk()}"
 
 
-SUPPORTED_RELEASE_BASES = {"noble": "ubuntu@24.04", "resolute": "ubuntu@26.04"}
+SUPPORTED_RELEASE = "resolute"
+SUPPORTED_RELEASE_BASES = {
+    "resolute": "ubuntu@26.04",
+}
 JUJU_CHANNEL = "3.6/stable"
-JUJU_BASE = "ubuntu@24.04"
+JUJU_BASE = "ubuntu@26.04"
 MAAS_DEFAULT_BASE = "ubuntu@26.04"
-OPENSTACK_CHANNEL = _deployment_openstack_channel(determine_version())
+OPENSTACK_CHANNEL = determine_channel()
 RABBITMQ_CHANNEL = "4.0/stable"
 TRAEFIK_CHANNEL = "latest/stable"
 MICROCEPH_CHANNEL = "tentacle/stable"
 MICROOVN_CHANNEL = "26.03/stable"
-ROLE_DISTRIBUTOR_CHANNEL = "latest/stable"
+ROLE_DISTRIBUTOR_CHANNEL = "latest/edge"
 MYSQL_CHANNEL = "8.0/stable"
 CERT_AUTH_CHANNEL = "1/stable"
 MANUAL_TLS_CERTIFICATES_CHANNEL = "1/stable"
 BIND_CHANNEL = "9/stable"
 VAULT_CHANNEL = "2.0/stable"
 CONSUL_CHANNEL = "1.19/stable"
-K8S_CHANNEL = "1.32/stable"
-K8S_MIN_SUPPORTED_TRACK = "1.32"
+K8S_CHANNEL = "1.36/stable"
+K8S_MIN_SUPPORTED_TRACK = "1.36"
 MULTUS_CHANNEL = "latest/stable"
 LXD_CHANNEL = "5.21/stable"
 CINDER_VOLUME_CHARM = "cinder-volume"
@@ -88,7 +95,7 @@ MACHINE_CHARMS = {
     "microovn": MICROOVN_CHANNEL,
     "role-distributor": ROLE_DISTRIBUTOR_CHANNEL,
     "openstack-network-agents": OPENSTACK_CHANNEL,
-    "microcluster-token-distributor": "v1/stable",
+    "microcluster-token-distributor": "v1/edge",
     "sunbeam-ovn-proxy": OPENSTACK_CHANNEL,
     "k8s": K8S_CHANNEL,
     "openstack-hypervisor": OPENSTACK_CHANNEL,

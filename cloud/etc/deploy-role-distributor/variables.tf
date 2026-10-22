@@ -4,7 +4,7 @@
 variable "charm_role_distributor_channel" {
   description = "Operator channel for role-distributor deployment"
   type        = string
-  default     = "latest/stable"
+  default     = "latest/edge"
 }
 
 variable "charm_role_distributor_revision" {
@@ -39,5 +39,5 @@ variable "machine_model_uuid" {
 variable "charm_base" {
   description = "Ubuntu base of the target Juju machines"
   type        = string
-  default     = "ubuntu@24.04"
+  default     = "ubuntu@26.04"
 }

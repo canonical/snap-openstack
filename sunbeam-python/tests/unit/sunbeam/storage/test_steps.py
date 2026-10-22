@@ -366,7 +366,7 @@ class TestBaseStorageBackendDeployStep:
         tfvars = apply.call_args.kwargs["override_tfvars"]
         assert tfvars["backends"]["test-backend"]["charm_channel"] == "2024.1/edge"
         assert tfvars["cinder-volumes"]["cinder-volume-noha"]["charm_base"] == (
-            "ubuntu@24.04"
+            "ubuntu@26.04"
         )
 
     @patch("sunbeam.storage.steps.read_config")

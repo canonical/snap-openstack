@@ -20,7 +20,7 @@ RELEASE_CASES = "\n".join(
 )
 PREPARE_NODE_TEMPLATE = f"""case "$(lsb_release -sc)" in
 {RELEASE_CASES}
-    *) echo 'ERROR: Sunbeam deployment requires Noble or Resolute'; exit 1 ;;
+    *) echo 'ERROR: Sunbeam deployment requires Resolute'; exit 1 ;;
 esac
 
 # :warning: Node Preparation for OpenStack Sunbeam :warning:

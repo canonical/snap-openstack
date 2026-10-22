@@ -164,7 +164,7 @@ class TestDeployMicroOVNApplicationStep:
         extra_tfvars = deploy_microovn_step.extra_tfvars()
 
         basic_jhelper.get_available_charm_revisions.assert_called_once_with(
-            "openstack-network-agents", "2026.1/edge", "ubuntu@24.04"
+            "openstack-network-agents", "2026.1/edge", "ubuntu@26.04"
         )
         assert extra_tfvars["charm_openstack_network_agents_arm64_revision"] == 120
 
@@ -506,7 +506,7 @@ class TestReapplyMicroOVNTerraformPlanStep:
         assert result.result_type == ResultType.COMPLETED
         apply = basic_tfhelper.update_tfvars_and_apply_tf
         apply.assert_called_once()
-        assert apply.call_args.kwargs["override_tfvars"]["charm_base"] == "ubuntu@24.04"
+        assert apply.call_args.kwargs["override_tfvars"]["charm_base"] == "ubuntu@26.04"
         basic_jhelper.get_deployment_charm_base.assert_called_once_with(
             "test-model", "microovn", machine_ids=["1"]
         )

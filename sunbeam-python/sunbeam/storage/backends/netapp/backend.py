@@ -381,7 +381,7 @@ class NetAppBackend(StorageBackendBase):
     @property
     def charm_channel(self) -> str:
         """Return the default charm channel."""
-        return "2024.1/edge"
+        return "2026.2/edge"
 
     @property
     def charm_revision(self) -> str | None:

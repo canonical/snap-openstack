@@ -1611,11 +1611,18 @@ class TestMaasDeployMachinesStep:
         }
         step.jhelper.add_machine.return_value = "2"
 
-        assert step.is_skip(step_context).result_type == ResultType.COMPLETED
-        assert step.run(step_context).result_type == ResultType.COMPLETED
-        assert step.jhelper.add_machine.call_args.kwargs["base"] == (
-            f"ubuntu@{existing_base}"
+        expected = (
+            ResultType.FAILED if existing_base == "24.04" else ResultType.COMPLETED
         )
+        result = step.is_skip(step_context)
+        assert result.result_type == expected
+        if expected == ResultType.COMPLETED:
+            assert step.run(step_context).result_type == ResultType.COMPLETED
+            assert step.jhelper.add_machine.call_args.kwargs["base"] == (
+                f"ubuntu@{existing_base}"
+            )
+        else:
+            assert "Cannot infer one Ubuntu base" in result.message
 
     def test_run(self, maas_deploy_machines_step, step_context):
         maas_deploy_machines_step.nodes_to_deploy = [

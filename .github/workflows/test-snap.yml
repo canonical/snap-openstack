@@ -56,7 +56,7 @@ jobs:
   functional-test:
     name: Functional test
     if: github.repository == 'canonical/snap-openstack'
-    runs-on: [self-hosted, large, noble, x64]
+    runs-on: [self-hosted, large, resolute, x64]
     steps:
       - name: Checkout
         uses: actions/checkout@v4

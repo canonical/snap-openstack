@@ -35,7 +35,7 @@ variable "hardware-observer-revision" {
 variable "hardware-observer-base" {
   description = "Base to use when deploying hardware-observer charm"
   type        = string
-  default     = "ubuntu@24.04"
+  default     = "ubuntu@26.04"
 }
 
 variable "hardware-observer-config" {

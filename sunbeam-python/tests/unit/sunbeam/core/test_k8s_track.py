@@ -203,25 +203,25 @@ def test_failed_first_apply_can_change_track_only_without_deployed_state(
         return apply
 
     apply = mocker.patch.object(helper, "apply")
-    apply.side_effect = do_apply("1.35/stable", TerraformException("deploy failed"))
+    apply.side_effect = do_apply("1.36/stable", TerraformException("deploy failed"))
     first = deployment.parse_manifest(
-        {"core": {"software": {"charms": {"k8s": {"channel": "1.35/stable"}}}}}
+        {"core": {"software": {"charms": {"k8s": {"channel": "1.36/stable"}}}}}
     )
     with pytest.raises(TerraformException, match="deploy failed"):
         helper.update_tfvars_and_apply_tf(client, first, "TerraformVarsK8S")
     assert K8S_TRACK_CONFIG_KEY not in state
 
     corrected = deployment.parse_manifest(
-        {"core": {"software": {"charms": {"k8s": {"channel": "1.36/stable"}}}}}
+        {"core": {"software": {"charms": {"k8s": {"channel": "1.37/candidate"}}}}}
     )
     if partial_deployment:
         with pytest.raises(TerraformException, match="changes deployment track"):
             helper.update_tfvars_and_apply_tf(client, corrected, "TerraformVarsK8S")
         apply.assert_called_once()
     else:
-        apply.side_effect = do_apply("1.36/stable", None)
+        apply.side_effect = do_apply("1.37/candidate", None)
         helper.update_tfvars_and_apply_tf(client, corrected, "TerraformVarsK8S")
-        assert state[K8S_TRACK_CONFIG_KEY] == {"track": "1.36"}
+        assert state[K8S_TRACK_CONFIG_KEY] == {"track": "1.37"}
         with pytest.raises(CharmChannelError, match="changes deployment track"):
             deployment.validate_manifest_for_infra(first)
 
@@ -446,7 +446,7 @@ def test_skipped_manifest_does_not_record_track(
     deployment, client, step_context, mocker
 ):
     mocker.patch("sunbeam.core.manifest.infer_risk", return_value="stable")
-    mocker.patch("sunbeam.core.manifest.infer_version", return_value="2026.1")
+    mocker.patch("sunbeam.core.manifest.infer_version", return_value="2026.2")
     mocker.patch(
         "sunbeam.core.manifest.embedded_manifest_path"
     ).return_value.read_bytes.return_value = b"{}"
@@ -483,7 +483,7 @@ def test_fresh_manifest_can_be_corrected_before_apply(
     jhelper.get_application.side_effect = ApplicationNotFoundException()
     step = AddManifestStep(deployment)
 
-    for channel in ("1.35/stable", "1.32/stable"):
+    for channel in ("1.36/stable", "1.37/stable"):
         step.manifest_content = {
             "core": {"software": {"charms": {"k8s": {"channel": channel}}}}
         }

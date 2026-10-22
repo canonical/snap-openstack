@@ -30,7 +30,7 @@ variable "user" {
 # Image resource distro, e.g noble etc
 variable "distro_version" {
   type    = string
-  default = "noble"
+  default = "resolute"
 }
 
 

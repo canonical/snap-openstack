@@ -4,7 +4,7 @@
 variable "charm-manila-data-channel" {
   description = "Operator channel for manila_data deployment"
   type        = string
-  default     = "2026.1/stable"
+  default     = "2026.2/beta"
 }
 
 variable "charm-manila-data-revision" {
@@ -22,7 +22,7 @@ variable "charm-manila-data-config" {
 variable "manila-data-channel" {
   description = "Manila Data snap channel to deploy, not the operator channel"
   type        = string
-  default     = "2026.1/stable"
+  default     = "2026.2/beta"
 }
 
 variable "machine_ids" {
@@ -63,5 +63,5 @@ variable "database-offer-url" {
 variable "charm_base" {
   description = "Ubuntu base of the target Juju machines"
   type        = string
-  default     = "ubuntu@24.04"
+  default     = "ubuntu@26.04"
 }

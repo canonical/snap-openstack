@@ -5,7 +5,7 @@ import ipaddress
 import json
 from unittest.mock import MagicMock, Mock, patch
 
-import httpx
+import httpx2 as httpx
 import lightkube
 import lightkube.core.exceptions
 import pytest

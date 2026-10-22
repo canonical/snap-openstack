@@ -1810,7 +1810,7 @@ class MaasDeployMachinesStep(BaseStep):
 
     def _get_provisioning_base(self, node: dict) -> str:
         """Keep the existing Noble base for tagged custom images."""
-        return SUPPORTED_RELEASE_BASES["noble"] if node.get("image_name") else self.base
+        return "ubuntu@24.04" if node.get("image_name") else self.base
 
     def _add_nodes_to_juju(self, context: StepContext, nodes: list[dict]) -> None:
         """Register clusterd nodes as Juju machines in the model."""

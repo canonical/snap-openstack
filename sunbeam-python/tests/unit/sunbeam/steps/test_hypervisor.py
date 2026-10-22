@@ -732,7 +732,7 @@ class TestReapplyHypervisorTerraformPlanStep:
             )
         )
         expected_override_tfvars["machine_model_uuid"] = "test-uuid"
-        expected_override_tfvars["charm_base"] = "ubuntu@24.04"
+        expected_override_tfvars["charm_base"] = "ubuntu@26.04"
 
         assert override_tfvars_from_mock_call == expected_override_tfvars
         assert result.result_type == ResultType.COMPLETED
