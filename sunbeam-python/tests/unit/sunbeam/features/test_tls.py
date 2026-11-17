@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import click
+import pydantic
 import pytest
 import yaml
 
@@ -86,6 +87,24 @@ def vault_is_certificate_valid():
     """Patch the Vault version of is_certificate_valid."""
     with patch.object(vault, "is_certificate_valid") as p:
         yield p
+
+
+class TestTlsFeatureConfig:
+    @pytest.mark.parametrize(
+        "config_type",
+        [tls_ca.CaTlsFeatureConfig, vault.VaultTlsFeatureConfig],
+    )
+    def test_rejects_unknown_certificate_fields(self, config_type):
+        with pytest.raises(pydantic.ValidationError, match="extra_forbidden"):
+            config_type.model_validate(
+                {
+                    "certificates": {
+                        "subject": {
+                            "certifcate": "certificate-data",
+                        },
+                    },
+                }
+            )
 
 
 class TestAddCACertsToKeystoneStep:
