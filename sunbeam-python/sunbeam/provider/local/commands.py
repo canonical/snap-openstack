@@ -86,6 +86,7 @@ from sunbeam.feature_gates import (
     get_feature_gate_from_cluster,
     split_roles_enabled,
 )
+from sunbeam.features.dynamic_routing.feature import DynamicRoutingFeature
 from sunbeam.provider.base import ProviderBase
 from sunbeam.provider.common.multiregion import connect_to_region_controller
 from sunbeam.provider.local.deployment import LOCAL_TYPE, LocalDeployment
@@ -2003,7 +2004,8 @@ def remove(ctx: click.Context, name: str, force: bool, show_hints: bool) -> None
         ]
     )
 
-    run_plan(plan, console, show_hints)
+    with DynamicRoutingFeature().node_removal_guard(client, name):
+        run_plan(plan, console, show_hints)
     click.echo(f"Removed node {name} from the cluster")
     # Removing machine does not clean up all deployed juju components. This is
     # deliberate, see https://bugs.launchpad.net/juju/+bug/1851489.
