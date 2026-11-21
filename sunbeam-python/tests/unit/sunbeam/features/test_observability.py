@@ -488,6 +488,43 @@ class TestDeployObservabilityAgentStep:
         assert result.message == "timed out"
 
 
+def test_refresh_collector_integrates_network_agents_deployed_later(
+    deployment, jhelper, read_config_obs
+):
+    related = ["openstack-hypervisor", "microceph", "k8s", "microovn"]
+    read_config_obs.return_value = {"observability-agent-integration-apps": related}
+    collector = Mock(
+        relations={"cos-agent": [AppStatusRelation(related_app=app) for app in related]}
+    )
+    jhelper.get_model_status.return_value.apps = {
+        "opentelemetry-collector": collector,
+        "microovn": Mock(),
+        "openstack-network-agents": Mock(charm_name="openstack-network-agents"),
+    }
+    jhelper.get_application_endpoints.return_value = {
+        "openstack-network-agents": {"cos-agent"}
+    }
+
+    observability_feature.refresh_machine_collector_integrations(deployment, jhelper)
+
+    tfhelper = deployment.get_tfhelper.return_value
+    tfhelper.init.assert_called_once()
+    tfhelper.update_tfvars_and_apply_tf.assert_called_once_with(
+        deployment.get_client(),
+        deployment.get_manifest(),
+        tfvar_config=observability_feature.OBSERVABILITY_AGENT_CONFIG_KEY,
+        override_tfvars={
+            "observability-agent-integration-apps": [
+                *related,
+                "openstack-network-agents",
+            ]
+        },
+        tf_apply_extra_args=[
+            "-target=juju_integration.observability-agent-integrations"
+        ],
+    )
+
+
 class TestRemoveObservabilityAgentStep:
     def test_run(
         self,
