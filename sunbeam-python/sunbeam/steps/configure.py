@@ -499,6 +499,7 @@ class SetExternalNetworkUnitsOptionsStep(BaseStep, UnitGetterMixin):
     APP: str
     DISPLAY_NAME: str
     ACTION: str
+    SUPPORTS_CHASSIS_AS_GW = True
 
     def __init__(
         self,
@@ -572,7 +573,7 @@ class SetExternalNetworkUnitsOptionsStep(BaseStep, UnitGetterMixin):
             action_params: dict[str, str | bool] = {}
             if bridge_mapping is not None:
                 action_params["bridge-mapping"] = bridge_mapping
-            if split_roles:
+            if split_roles and self.SUPPORTS_CHASSIS_AS_GW:
                 action_params["enable-chassis-as-gw"] = is_network_node
 
             try:
