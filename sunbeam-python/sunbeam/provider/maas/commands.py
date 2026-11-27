@@ -1087,7 +1087,7 @@ def configure_cmd(
     # When split-roles is active, all nodes with microovn + network-agents
     # need the action called. Only network nodes get enable-chassis-as-gw=true;
     # compute-only and control-only get enable-chassis-as-gw=false.
-    if split_roles_enabled():
+    if split_roles_enabled() and ovn_manager.get_provider() == ovn.OvnProvider.MICROOVN:
         control = list(
             map(
                 _name_mapper,
@@ -1106,19 +1106,13 @@ def configure_cmd(
             manifest=manifest,
             accept_defaults=accept_defaults,
         ),
-        TerraformDemoInitStep(client, tfhelper),
-        DemoSetup(
-            client=client,
-            tfhelper=tfhelper,
-            answer_file=answer_file,
-        ),
-        UserOpenRCStep(
-            client=client,
-            tfhelper=tfhelper,
-            auth_url=admin_credentials["OS_AUTH_URL"],
-            auth_version=admin_credentials["OS_AUTH_VERSION"],
-            cacert=admin_credentials.get("OS_CACERT"),
-            openrc=openrc,
+        MaasSetOpenStackNetworkAgentsStep(
+            client,
+            maas_client,
+            network_agents_names,
+            jhelper,
+            deployment.openstack_machines_model,
+            manifest,
         ),
         TerraformInitStep(tfhelper_hypervisor),
         ReapplyHypervisorTerraformPlanStep(
@@ -1127,14 +1121,6 @@ def configure_cmd(
             jhelper,
             manifest,
             model=deployment.openstack_machines_model,
-        ),
-        MaasSetOpenStackNetworkAgentsStep(
-            client,
-            maas_client,
-            network_agents_names,
-            jhelper,
-            deployment.openstack_machines_model,
-            manifest,
         ),
     ]
     if ovn_manager.get_provider() == ovn.OvnProvider.OVN_K8S:
@@ -1150,6 +1136,24 @@ def configure_cmd(
             ),
         )
 
+    plan.extend(
+        [
+            TerraformDemoInitStep(client, tfhelper),
+            DemoSetup(
+                client=client,
+                tfhelper=tfhelper,
+                answer_file=answer_file,
+            ),
+            UserOpenRCStep(
+                client=client,
+                tfhelper=tfhelper,
+                auth_url=admin_credentials["OS_AUTH_URL"],
+                auth_version=admin_credentials["OS_AUTH_VERSION"],
+                cacert=admin_credentials.get("OS_CACERT"),
+                openrc=openrc,
+            ),
+        ]
+    )
     run_plan(plan, console, show_hints)
     dashboard_url = retrieve_dashboard_url(jhelper)
     console.print("The cloud has been configured for sample usage.")
