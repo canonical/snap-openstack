@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from sunbeam.core.common import ResultType, Role
+from sunbeam.provider.local import commands as local_commands
 from sunbeam.provider.local.commands import add, join, remove
 from sunbeam.steps.juju import JujuGrantModelAccessStep
 
@@ -52,6 +53,49 @@ def get_step_result_cmd():
 def get_step_message_cmd():
     with patch("sunbeam.provider.local.commands.get_step_message") as p:
         yield p
+
+
+@pytest.mark.parametrize(
+    "ovn_provider",
+    [local_commands.ovn.OvnProvider.MICROOVN, local_commands.ovn.OvnProvider.OVN_K8S],
+)
+def test_configure_applies_provider_settings_before_demo(
+    daemon_group_check, run_preflight, run_plan_cmd, mocker, tmp_path, ovn_provider
+):
+    deployment = Mock(region_ctrl_juju_controller=None)
+    deployment.get_client.return_value.cluster.get_node_info.return_value = {
+        "role": ["compute", "network"],
+    }
+    deployment.get_tfhelper.return_value = Mock(path=tmp_path, env={})
+    mocker.patch.object(local_commands.utils, "get_fqdn", return_value="node-1")
+    mocker.patch.object(
+        local_commands,
+        "retrieve_admin_credentials",
+        return_value={"OS_AUTH_URL": "http://keystone", "OS_AUTH_VERSION": "3"},
+    )
+    mocker.patch.object(local_commands, "retrieve_dashboard_url")
+    deployment.get_ovn_manager.return_value.get_provider.return_value = ovn_provider
+
+    result = CliRunner().invoke(local_commands.configure_cmd, obj=deployment)
+
+    assert result.exit_code == 0, result.exception
+    steps = [type(step) for step in run_plan_cmd.call_args.args[0]]
+    questions = steps.index(local_commands.LocalUserQuestions)
+    demo = steps.index(local_commands.DemoSetup)
+    hypervisor = steps.index(local_commands.ReapplyHypervisorTerraformPlanStep)
+    assert questions < hypervisor < demo
+    if ovn_provider == local_commands.ovn.OvnProvider.OVN_K8S:
+        assert (
+            questions
+            < steps.index(local_commands.LocalSetHypervisorUnitsOptionsStep)
+            < hypervisor
+        )
+    assert (
+        questions
+        < steps.index(local_commands.LocalSetOpenStackNetworkAgentsStep)
+        < steps.index(local_commands.ReapplyMicroOVNTerraformPlanStep)
+        < demo
+    )
 
 
 class TestAddNodeGrantModels:
