@@ -573,6 +573,14 @@ class ConfigureMicrocephOSDStep(BaseStep):
         :return: ResultType.SKIPPED if the Step should be skipped,
                 ResultType.COMPLETED or ResultType.FAILED otherwise
         """
+        # Fail if no disks are available at all
+        # (either already bootstraped or ready for config)
+        if not self.disks and not self.osd_disks:
+            LOG.debug("Failed in ConfigureMicrocephOSDStep skip check")
+            return Result(
+                ResultType.FAILED, "No disks are available for Microceph OSDs"
+            )
+
         if not self.disks:
             LOG.debug(
                 "Skipping ConfigureMicrocephOSDStep as no osd devices are selected"
