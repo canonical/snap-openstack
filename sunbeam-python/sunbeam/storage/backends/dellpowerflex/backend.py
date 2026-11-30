@@ -192,7 +192,14 @@ class PowerFlexConfig(StorageBackendConfig):
 
 
 class PowerFlexBackend(StorageBackendBase):
-    """Dell PowerFlex backend implementation."""
+    """Dell PowerFlex backend implementation.
+
+    NOTE: The cinder-volume-dellpowerflex charm must implement
+    secret_validator("replication-device") to unwrap the replication-device
+    secret, matching how it handles san-login and san-password. Without this
+    override, the charm receives an ops.Secret object into a plain string
+    field and configuration validation fails.
+    """
 
     backend_type = "dellpowerflex"
     display_name = "Dell PowerFlex"
@@ -206,7 +213,7 @@ class PowerFlexBackend(StorageBackendBase):
     @property
     def charm_channel(self) -> str:
         """Return the charm channel for this backend."""
-        return "2026.2/edge"
+        return "2026.1/edge"
 
     @property
     def charm_revision(self) -> str | None:
