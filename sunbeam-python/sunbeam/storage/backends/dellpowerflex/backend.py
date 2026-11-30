@@ -121,11 +121,10 @@ class PowerFlexConfig(StorageBackendConfig):
     replication_device: Annotated[
         str | None,
         Field(
-            description="Specific replication configuration settings. Must be set "
-            "under the form of backend_id:powerflex_repl, "
-            "san_ip: <Replication system San ip>, "
-            "san_login: <Replication system San username>, "
-            "san_password: <Replication system San password>"
+            description="Specific replication configuration settings. Must define "
+            "backend_id, san_ip, san_login, and san_password. Optional settings are "
+            "powerflex_rest_server_port, driver_ssl_cert_verify, and "
+            "driver_ssl_cert_path"
         ),
         SecretDictField(field="replication-device"),
     ] = None
@@ -166,16 +165,22 @@ class PowerFlexConfig(StorageBackendConfig):
                 "must contain comma-separated key:value settings"
             ) from None
         required = {"backend_id", "san_ip", "san_login", "san_password"}
+        optional = {
+            "powerflex_rest_server_port",
+            "driver_ssl_cert_verify",
+            "driver_ssl_cert_path",
+        }
         if (
-            len(items) != len(required)
-            or set(settings) != required
-            or settings["backend_id"].strip() != "powerflex_repl"
+            not required <= set(settings) <= required | optional
+            or len(items) != len(settings)
             or any(not setting.strip() for setting in settings.values())
         ):
             raise ValueError(
-                "must define backend_id:powerflex_repl, san_ip, san_login, "
-                "and san_password"
+                "must define backend_id, san_ip, san_login, and san_password, "
+                "with only supported optional settings"
             )
+        if settings["backend_id"].strip() == "default":
+            raise ValueError("backend_id must not be default")
         return value
 
     @model_validator(mode="after")

@@ -241,7 +241,7 @@ class TestDellpowerflexConfigValidation:
     def test_replication_device_accepts_required_settings(self, dellpowerflex_backend):
         """Test that complete replication settings are accepted."""
         replication_device = (
-            "backend_id:powerflex_repl,san_ip:192.0.2.1,"
+            "backend_id:secondary_site,san_ip:192.0.2.1,"
             "san_login:admin,san_password:secret"
         )
         config = dellpowerflex_backend.config_type().model_validate(
@@ -254,6 +254,64 @@ class TestDellpowerflexConfigValidation:
             }
         )
         assert config.replication_device == replication_device
+
+    def test_replication_device_accepts_optional_settings(self, dellpowerflex_backend):
+        """Test that supported optional replication settings are accepted."""
+        replication_device = (
+            "backend_id:secondary_site,san_ip:192.0.2.1,"
+            "san_login:admin,san_password:secret,"
+            "powerflex_rest_server_port:8443,driver_ssl_cert_verify:true,"
+            "driver_ssl_cert_path:/etc/ssl/powerflex.pem"
+        )
+        config = dellpowerflex_backend.config_type().model_validate(
+            {
+                "san-ip": "192.168.1.1",
+                "san-login": "admin",
+                "san-password": "secret",
+                "powerflex-storage-pools": "domain:pool",
+                "replication-device": replication_device,
+            }
+        )
+        assert config.replication_device == replication_device
+
+    @pytest.mark.parametrize("backend_id", ["default", " default "])
+    def test_replication_device_rejects_default_backend_id(
+        self, dellpowerflex_backend, backend_id
+    ):
+        """Test that the reserved default backend identifier is rejected."""
+        replication_device = (
+            f"backend_id:{backend_id},san_ip:192.0.2.1,"
+            "san_login:admin,san_password:secret"
+        )
+        with pytest.raises(ValidationError, match="backend_id must not be default"):
+            dellpowerflex_backend.config_type().model_validate(
+                {
+                    "san-ip": "192.168.1.1",
+                    "san-login": "admin",
+                    "san-password": "secret",
+                    "powerflex-storage-pools": "domain:pool",
+                    "replication-device": replication_device,
+                }
+            )
+
+    def test_replication_device_rejects_unsupported_settings(
+        self, dellpowerflex_backend
+    ):
+        """Test that unknown replication settings are rejected."""
+        replication_device = (
+            "backend_id:secondary_site,san_ip:192.0.2.1,"
+            "san_login:admin,san_password:secret,unsupported:value"
+        )
+        with pytest.raises(ValidationError, match="supported optional settings"):
+            dellpowerflex_backend.config_type().model_validate(
+                {
+                    "san-ip": "192.168.1.1",
+                    "san-login": "admin",
+                    "san-password": "secret",
+                    "powerflex-storage-pools": "domain:pool",
+                    "replication-device": replication_device,
+                }
+            )
 
     def test_replication_device_rejects_nvme_tcp(self, dellpowerflex_backend):
         """Test that replication settings are rejected for NVMe-TCP."""
