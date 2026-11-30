@@ -213,7 +213,7 @@ class PowerFlexBackend(StorageBackendBase):
     @property
     def charm_channel(self) -> str:
         """Return the charm channel for this backend."""
-        return "2026.1/edge"
+        return "2026.2/edge"
 
     @property
     def charm_revision(self) -> str | None:
@@ -223,7 +223,7 @@ class PowerFlexBackend(StorageBackendBase):
     @property
     def charm_base(self) -> str:
         """Return the charm base for this backend."""
-        return "ubuntu@24.04"
+        return "ubuntu@26.04"
 
     @property
     def supports_ha(self) -> bool:
