@@ -6,7 +6,7 @@
 import logging
 from typing import Annotated, Literal
 
-from pydantic import Field, IPvAnyAddress, field_validator
+from pydantic import Field, IPvAnyAddress, field_validator, model_validator
 
 from sunbeam.core.manifest import StorageBackendConfig
 from sunbeam.storage.base import StorageBackendBase
@@ -177,6 +177,13 @@ class PowerFlexConfig(StorageBackendConfig):
                 "and san_password"
             )
         return value
+
+    @model_validator(mode="after")
+    def validate_replication_protocol(self) -> "PowerFlexConfig":
+        """Reject replication settings for protocols that do not support them."""
+        if self.protocol == "nvme-tcp" and self.replication_device is not None:
+            raise ValueError("replication-device is not supported with nvme-tcp")
+        return self
 
 
 class PowerFlexBackend(StorageBackendBase):

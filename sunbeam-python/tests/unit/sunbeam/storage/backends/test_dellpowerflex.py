@@ -255,6 +255,27 @@ class TestDellpowerflexConfigValidation:
         )
         assert config.replication_device == replication_device
 
+    def test_replication_device_rejects_nvme_tcp(self, dellpowerflex_backend):
+        """Test that replication settings are rejected for NVMe-TCP."""
+        replication_device = (
+            "backend_id:powerflex_repl,san_ip:192.0.2.1,"
+            "san_login:admin,san_password:secret"
+        )
+        with pytest.raises(
+            ValidationError,
+            match="replication-device is not supported with nvme-tcp",
+        ):
+            dellpowerflex_backend.config_type().model_validate(
+                {
+                    "san-ip": "192.168.1.1",
+                    "san-login": "admin",
+                    "san-password": "secret",
+                    "powerflex-storage-pools": "domain:pool",
+                    "protocol": "nvme-tcp",
+                    "replication-device": replication_device,
+                }
+            )
+
     def test_boolean_fields_accept_boolean_values(self, dellpowerflex_backend):
         """Test that boolean fields accept boolean values."""
         config_class = dellpowerflex_backend.config_type()
