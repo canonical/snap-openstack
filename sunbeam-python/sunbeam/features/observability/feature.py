@@ -92,7 +92,7 @@ from sunbeam.steps.juju import (
 from sunbeam.steps.k8s import CREDENTIAL_SUFFIX
 from sunbeam.steps.openstack import ValidateInfraAppsStep
 from sunbeam.utils import click_option_show_hints, pass_method_obj
-from sunbeam.versions import TRAEFIK_CHANNEL
+from sunbeam.versions import JUJU_BASE, TRAEFIK_CHANNEL
 
 LOG = logging.getLogger(__name__)
 console = Console()
@@ -123,9 +123,13 @@ CHARM_STORAGE_MAP = {
     "alertmanager-k8s": "alertmanager-storage",
 }
 
-COS_CHANNEL = "1/stable"
-OPENTELEMETRY_COLLECTOR_CHANNEL = "2/stable"
-OPENTELEMETRY_COLLECTOR_K8S_CHANNEL = "2/stable"
+ALERTMANAGER_CHANNEL = "0.31/stable"
+CATALOGUE_CHANNEL = "3.0/stable"
+GRAFANA_CHANNEL = "12.4/stable"
+LOKI_CHANNEL = "3.7/stable"
+PROMETHEUS_CHANNEL = "3.11/stable"
+OPENTELEMETRY_COLLECTOR_CHANNEL = "0.130/stable"
+OPENTELEMETRY_COLLECTOR_K8S_CHANNEL = "0.130/stable"
 OBSERVABILITY_OFFER_INTERFACES = [
     "grafana_dashboard",
     "prometheus_remote_write",
@@ -164,6 +168,14 @@ def machine_collector_applications(
         *sorted(MICROOVN_APPS & apps.keys()),
         *log_providers,
     ]
+
+
+def machine_collector_base(apps: dict[str, AppStatus], principal_name: str) -> str:
+    """Choose the charm base of the collector's principal application."""
+    principal = apps.get(principal_name)
+    if principal is None or principal.base is None:
+        return JUJU_BASE
+    return f"{principal.base.name}@{principal.base.channel}"
 
 
 def refresh_machine_collector_integrations(
@@ -472,6 +484,9 @@ class DeployObservabilityAgentStep(BaseStep, JujuStepHelper):
                 self.jhelper, self.model, apps
             ),
             "observability-agent-integration-apps-juju-info": [SUNBEAM_MACHINE_APP],
+            "opentelemetry-collector-base": machine_collector_base(
+                apps, SUNBEAM_MACHINE_APP
+            ),
             # Workaround for https://github.com/canonical/opentelemetry-collector-k8s-operator/issues/265
             "opentelemetry-collector-config": {"tls_insecure_skip_verify": True},
         }
@@ -813,6 +828,9 @@ class DeployObservabilityAgentInfraStep(BaseStep, JujuStepHelper):
             "principal-application-model-uuid": self.jhelper.get_model_uuid(self.model),
             "observability-agent-integration-apps": [],
             "observability-agent-integration-apps-juju-info": [SUNBEAM_CLUSTERD_APP],
+            "opentelemetry-collector-base": machine_collector_base(
+                self.jhelper.get_model_status(self.model).apps, SUNBEAM_CLUSTERD_APP
+            ),
         }
 
         extra_tfvars.update(self.feature.get_cos_offer_urls(self.deployment))
@@ -1126,16 +1144,19 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
         return SoftwareConfig(
             charms={
                 "cos-traefik-k8s": CharmManifest(channel=TRAEFIK_CHANNEL),
-                "alertmanager-k8s": CharmManifest(channel=COS_CHANNEL),
-                "grafana-k8s": CharmManifest(channel=COS_CHANNEL),
-                "catalogue-k8s": CharmManifest(channel=COS_CHANNEL),
-                "prometheus-k8s": CharmManifest(channel=COS_CHANNEL),
-                "loki-k8s": CharmManifest(channel=COS_CHANNEL),
+                "alertmanager-k8s": CharmManifest(channel=ALERTMANAGER_CHANNEL),
+                "grafana-k8s": CharmManifest(channel=GRAFANA_CHANNEL),
+                "catalogue-k8s": CharmManifest(channel=CATALOGUE_CHANNEL),
+                "prometheus-k8s": CharmManifest(channel=PROMETHEUS_CHANNEL),
+                "loki-k8s": CharmManifest(channel=LOKI_CHANNEL),
                 "opentelemetry-collector": CharmManifest(
                     channel=OPENTELEMETRY_COLLECTOR_CHANNEL
                 ),
-                "opentelemetry-collector-k8s": CharmManifest(
-                    channel=OPENTELEMETRY_COLLECTOR_K8S_CHANNEL
+                "opentelemetry-collector-k8s": CharmManifest.model_validate(
+                    {
+                        "channel": OPENTELEMETRY_COLLECTOR_K8S_CHANNEL,
+                        "base": "ubuntu@26.04",
+                    }
                 ),
                 "hardware-observer": CharmManifest(channel=HARDWARE_OBSERVER_CHANNEL),
             },
@@ -1233,6 +1254,7 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
                 "charms": {
                     "opentelemetry-collector-k8s": {
                         "channel": "opentelemetry-collector-channel",
+                        "base": "opentelemetry-collector-base",
                         "revision": "opentelemetry-collector-revision",
                         "config": "opentelemetry-collector-config",
                         "storage": "opentelemetry-collector-storage",
