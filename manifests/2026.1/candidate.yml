@@ -48,7 +48,7 @@ core:
       rabbitmq-k8s:
         channel: 4.0/candidate
       microcluster-token-distributor:
-        channel: v1/candidate
+        channel: v1/stable
       role-distributor:
         channel: latest/candidate
       sunbeam-ovn-proxy:
