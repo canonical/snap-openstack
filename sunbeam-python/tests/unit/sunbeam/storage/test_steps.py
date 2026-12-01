@@ -345,6 +345,52 @@ class TestBaseStorageBackendDeployStep:
             "secret_field": "cli-secret",
         }
 
+    @patch("sunbeam.storage.steps.read_config")
+    def test_reapply_reuses_principal_base_and_keeps_saved_channel(
+        self, read_config, deploy_step, step_context
+    ):
+        read_config.return_value = {
+            "cinder-volumes": {"cinder-volume-noha": {"machine_ids": ["1"]}},
+            "backends": {"test-backend": {"charm_channel": "2024.1/edge"}},
+        }
+        deploy_step.jhelper.get_model.return_value = {"model-uuid": "test-uuid"}
+        deploy_step.manifest.storage.root = {}
+        deploy_step.client.cluster.get_config.return_value = "[]"
+
+        assert deploy_step.run(step_context).result_type == ResultType.COMPLETED
+
+        deploy_step.jhelper.get_deployment_charm_base.assert_called_once_with(
+            "test-model", "cinder-volume-noha", machine_ids=["1"]
+        )
+        apply = deploy_step.tfhelper.update_tfvars_and_apply_tf
+        tfvars = apply.call_args.kwargs["override_tfvars"]
+        assert tfvars["backends"]["test-backend"]["charm_channel"] == "2024.1/edge"
+        assert tfvars["cinder-volumes"]["cinder-volume-noha"]["charm_base"] == (
+            "ubuntu@24.04"
+        )
+
+    @patch("sunbeam.storage.steps.read_config")
+    def test_reapply_names_cinder_volume_when_base_lookup_fails(
+        self, read_config, deploy_step, step_context
+    ):
+        volumes = {
+            "cinder-volume-noha": {"machine_ids": ["1"]},
+            "cinder-volume": {"machine_ids": ["2"]},
+        }
+        read_config.return_value = {"cinder-volumes": volumes}
+        deploy_step.jhelper.get_model.return_value = {"model-uuid": "test-uuid"}
+        deploy_step.jhelper.get_deployment_charm_base.side_effect = [
+            "ubuntu@24.04",
+            JujuException("Juju did not report the base"),
+        ]
+
+        result = deploy_step.run(step_context)
+
+        assert result.result_type == ResultType.FAILED
+        assert "Cinder Volume test-model/cinder-volume" in result.message
+        assert all("charm_base" not in entry for entry in volumes.values())
+        deploy_step.tfhelper.update_tfvars_and_apply_tf.assert_not_called()
+
 
 class TestPromptBackendConfig:
     """Tests for the prompt_backend_config function."""
@@ -764,7 +810,13 @@ class TestDeploySpecificCinderVolumeStep:
     ):
         """Test that extra_tfvars are applied to terraform vars."""
         # Setup mocks
-        mock_read_config.return_value = {"model": "test-uuid"}
+        mock_read_config.return_value = {
+            "model": "test-uuid",
+            "cinder-volumes": {
+                "cinder-volume": {"machine_ids": ["2"]},
+            },
+        }
+        deploy_specific_cinder_volume_step.jhelper.get_deployment_charm_base.return_value = "ubuntu@24.04"
         if missing_config:
             mock_read_config.side_effect = ConfigItemNotFoundException("missing")
         mock_get_offers.return_value = {
@@ -818,6 +870,14 @@ class TestDeploySpecificCinderVolumeStep:
         assert deploy_specific_cinder_volume_step.tfhelper.update_tfvars_and_apply_tf.called
         call_args = deploy_specific_cinder_volume_step.tfhelper.update_tfvars_and_apply_tf.call_args
         tfvars = call_args[1]["override_tfvars"]
+        if not missing_config:
+            assert tfvars["cinder-volumes"]["cinder-volume"] == {
+                "machine_ids": ["2"],
+                "charm_base": "ubuntu@24.04",
+            }
+            deploy_specific_cinder_volume_step.jhelper.get_deployment_charm_base.assert_any_call(
+                "test-model", "cinder-volume", machine_ids=["2"]
+            )
 
         # Verify that extra_tfvars override took precedence
         assert (

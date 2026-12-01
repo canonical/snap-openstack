@@ -128,6 +128,8 @@ def get_cinder_volume_config(manifest: Manifest) -> dict[str, Any]:
 class DeployCinderVolumeApplicationStep(DeployMachineApplicationStep):
     """Deploy Cinder Volume application using Terraform."""
 
+    uses_target_charm_base = True
+
     def __init__(
         self,
         deployment: Deployment,
