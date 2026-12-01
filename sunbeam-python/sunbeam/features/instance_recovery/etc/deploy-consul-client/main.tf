@@ -21,6 +21,7 @@ module "consul-management" {
   count             = var.enable-consul-management ? 1 : 0
   source            = "./modules/consul-client"
   name              = "consul-client-management"
+  base              = var.consul-base
   channel           = var.consul-channel
   revision          = var.consul-revision
   resource-configs  = merge(var.consul-config, lookup(var.consul-config-map, "consul-management", {}))
@@ -36,6 +37,7 @@ module "consul-tenant" {
   count             = var.enable-consul-tenant ? 1 : 0
   source            = "./modules/consul-client"
   name              = "consul-client-tenant"
+  base              = var.consul-base
   channel           = var.consul-channel
   revision          = var.consul-revision
   resource-configs  = merge(var.consul-config, lookup(var.consul-config-map, "consul-tenant", {}))
@@ -51,6 +53,7 @@ module "consul-storage" {
   count             = var.enable-consul-storage ? 1 : 0
   source            = "./modules/consul-client"
   name              = "consul-client-storage"
+  base              = var.consul-base
   channel           = var.consul-channel
   revision          = var.consul-revision
   resource-configs  = merge(var.consul-config, lookup(var.consul-config-map, "consul-storage", {}))
