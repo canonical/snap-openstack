@@ -9,7 +9,7 @@ from unittest.mock import call as mock_call
 
 import click
 import pytest
-from jubilant.statustypes import AppStatus, AppStatusRelation
+from jubilant.statustypes import AppStatus, AppStatusRelation, FormattedBase
 
 from sunbeam.clusterd.service import ConfigItemNotFoundException
 from sunbeam.core.common import ResultType
@@ -402,6 +402,23 @@ class TestDeployObservabilityAgentStep:
         jhelper.wait_application_ready.assert_called_once()
         assert result.result_type == ResultType.COMPLETED
 
+    @pytest.mark.parametrize("channel", ["24.04", "26.04"])
+    def test_run_uses_machine_principal_base(
+        self, deployment, tfhelper, jhelper, observabilityfeature, step_context, channel
+    ):
+        jhelper.get_model_status.return_value.apps = {
+            "sunbeam-machine": Mock(base=FormattedBase(name="ubuntu", channel=channel))
+        }
+        step = observability_feature.DeployObservabilityAgentStep(
+            deployment, Mock(), observabilityfeature, tfhelper, jhelper
+        )
+
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+        overrides = tfhelper.update_tfvars_and_apply_tf.call_args.kwargs[
+            "override_tfvars"
+        ]
+        assert overrides["opentelemetry-collector-base"] == f"ubuntu@{channel}"
+
     def test_run_connects_both_microovn_architectures_and_supported_agents(
         self, deployment, tfhelper, jhelper, observabilityfeature, step_context
     ):
@@ -620,6 +637,9 @@ class TestDeployObservabilityAgentInfraStep:
         Also asserts that tls_insecure_skip_verify is NOT set for the infra model.
         """
         deployment.infra_model = "openstack-infra"
+        jhelper.get_model_status.return_value.apps = {
+            "sunbeam-clusterd": Mock(base=FormattedBase(name="ubuntu", channel="26.04"))
+        }
         step = observability_feature.DeployObservabilityAgentInfraStep(
             deployment, observabilityfeature, tfhelper, jhelper
         )
@@ -627,6 +647,7 @@ class TestDeployObservabilityAgentInfraStep:
 
         call_kwargs = tfhelper.update_tfvars_and_apply_tf.call_args.kwargs
         override_tfvars = call_kwargs["override_tfvars"]
+        assert override_tfvars["opentelemetry-collector-base"] == "ubuntu@26.04"
         assert override_tfvars["observability-agent-integration-apps"] == []
         assert override_tfvars["observability-agent-integration-apps-juju-info"] == [
             observability_feature.SUNBEAM_CLUSTERD_APP
@@ -1349,14 +1370,19 @@ class TestCosStorage:
 class TestObservabilityFeaturePostEnable:
     """Test the post_enable grant access logic."""
 
-    def test_manifest_tfvar_map_supports_collector_storage(self):
-        """OpenStack plan maps collector storage manifest fields to tfvars."""
+    def test_manifest_tfvar_map_supports_collector_base_and_storage(self):
+        """OpenStack plan maps the collector charm base and storage to tfvars."""
         feature = observability_feature.EmbeddedObservabilityFeature()
 
+        collector = feature.default_software_overrides().charms[
+            "opentelemetry-collector-k8s"
+        ]
         collector_map = feature.manifest_attributes_tfvar_map()[feature.tfplan][
             "charms"
         ]["opentelemetry-collector-k8s"]
 
+        assert collector.model_dump(by_alias=True)["base"] == "ubuntu@26.04"
+        assert collector_map["base"] == "opentelemetry-collector-base"
         assert collector_map["storage"] == "opentelemetry-collector-storage"
         assert collector_map["storage-map"] == "opentelemetry-collector-storage-map"
 
@@ -1545,20 +1571,19 @@ class TestTerraformChannelDefaults:
         assert match, f"no default found for {variable} in {tf_file.name}"
         return match.group(1)
 
-    def test_cos_channel_defaults_match_cos_channel(self):
+    @pytest.mark.parametrize(
+        ("variable", "channel"),
+        [
+            ("alertmanager-channel", observability_feature.ALERTMANAGER_CHANNEL),
+            ("catalogue-channel", observability_feature.CATALOGUE_CHANNEL),
+            ("grafana-channel", observability_feature.GRAFANA_CHANNEL),
+            ("loki-channel", observability_feature.LOKI_CHANNEL),
+            ("prometheus-channel", observability_feature.PROMETHEUS_CHANNEL),
+        ],
+    )
+    def test_cos_channel_default_matches_charm_channel(self, variable, channel):
         tf_file = self._tfvar_dir() / "deploy-cos" / "variables.tf"
-        for variable in (
-            "cos-channel",
-            "alertmanager-channel",
-            "prometheus-channel",
-            "grafana-channel",
-            "catalogue-channel",
-            "loki-channel",
-        ):
-            assert (
-                self._channel_default(tf_file, variable)
-                == observability_feature.COS_CHANNEL
-            )
+        assert self._channel_default(tf_file, variable) == channel
 
     def test_traefik_channel_default_matches_traefik_channel(self):
         tf_file = self._tfvar_dir() / "deploy-cos" / "variables.tf"
