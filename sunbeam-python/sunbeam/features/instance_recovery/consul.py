@@ -28,7 +28,7 @@ from sunbeam.core.common import (
     update_status_background,
 )
 from sunbeam.core.deployment import Deployment, Networks
-from sunbeam.core.juju import JujuHelper, JujuWaitException
+from sunbeam.core.juju import JujuException, JujuHelper, JujuWaitException
 from sunbeam.core.manifest import (
     FeatureConfig,
     Manifest,
@@ -100,6 +100,9 @@ class DeployConsulClientStep(BaseStep):
         tfvars: dict[str, Any] = {
             "principal-application-model-uuid": self.jhelper.get_model_uuid(self.model),
             "principal-application": PRINCIPAL_APP,
+            "consul-base": self.jhelper.get_deployment_charm_base(
+                self.model, PRINCIPAL_APP
+            ),
             "openstack-state-backend": self.openstack_tfhelper.backend,
             "openstack-state-config": openstack_backend_config,
         }
@@ -202,8 +205,8 @@ class DeployConsulClientStep(BaseStep):
 
     def run(self, context: StepContext) -> Result:
         """Execute configuration using terraform."""
-        extra_tfvars = self._get_tfvars()
         try:
+            extra_tfvars = self._get_tfvars()
             self.update_status(context, "deploying services")
             self.tfhelper.update_tfvars_and_apply_tf(
                 self.client,
@@ -212,7 +215,7 @@ class DeployConsulClientStep(BaseStep):
                 override_tfvars=extra_tfvars,
                 reporter=context.reporter,
             )
-        except (TerraformException, TerraformStateLockedException) as e:
+        except (JujuException, TerraformException, TerraformStateLockedException) as e:
             LOG.warning("Error deploying consul client: %r", e)
             return Result(ResultType.FAILED, str(e))
 

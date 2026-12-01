@@ -187,15 +187,26 @@ class TestDeployConsulClientStep:
             result["consul-config-map"]["consul-storage"]["enable-health-check"] is True
         )
 
+    @pytest.mark.parametrize("base", ["ubuntu@24.04", "ubuntu@26.04"])
     def test_run(
-        self, deployment, tfhelper, jhelper, consulfeature, manifest, step_context
+        self, deployment, tfhelper, jhelper, consulfeature, manifest, step_context, base
     ):
+        jhelper.get_deployment_charm_base.return_value = base
         step = consul_feature.DeployConsulClientStep(
             deployment, tfhelper, tfhelper, jhelper, manifest
         )
         result = step.run(step_context)
 
         tfhelper.update_tfvars_and_apply_tf.assert_called_once()
+        jhelper.get_deployment_charm_base.assert_called_once_with(
+            deployment.openstack_machines_model, "openstack-hypervisor"
+        )
+        assert (
+            tfhelper.update_tfvars_and_apply_tf.call_args.kwargs["override_tfvars"][
+                "consul-base"
+            ]
+            == base
+        )
         jhelper.wait_until_desired_status.assert_called_once()
         assert result.result_type == ResultType.COMPLETED
 
