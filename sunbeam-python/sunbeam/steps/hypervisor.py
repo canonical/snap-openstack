@@ -31,6 +31,7 @@ from sunbeam.core.deployment import Deployment, Networks
 from sunbeam.core.juju import (
     ActionFailedException,
     ApplicationNotFoundException,
+    JujuException,
     JujuHelper,
     JujuStepHelper,
     ModelNotFoundException,
@@ -53,6 +54,7 @@ from sunbeam.core.terraform import (
 )
 from sunbeam.lazy import LazyImport
 from sunbeam.steps.configure import get_external_network_configs
+from sunbeam.versions import OPENSTACK_CHANNEL
 
 if typing.TYPE_CHECKING:
     import openstack
@@ -77,6 +79,8 @@ HYPERVISOR_REFERENCES_POLL_INTERVAL = 10
 
 class DeployHypervisorApplicationStep(DeployMachineApplicationStep):
     """Deploy openstack-hyervisor application using Terraform cloud."""
+
+    uses_target_charm_base = True
 
     _CONFIG = CONFIG_KEY
 
@@ -127,6 +131,7 @@ class DeployHypervisorApplicationStep(DeployMachineApplicationStep):
             "nova-offer-url",
         }
         extra_tfvars = {offer: openstack_tf_output.get(offer) for offer in juju_offers}
+        extra_tfvars["snap_channel"] = OPENSTACK_CHANNEL
 
         if len(storage_nodes) > 0:
             cinder_volume_tf_output = self.cinder_volume_tfhelper.output()
@@ -429,7 +434,7 @@ class ReapplyHypervisorTerraformPlanStep(BaseStep):
         jhelper: JujuHelper,
         manifest: Manifest,
         model: str,
-        extra_tfvars: dict = {},
+        extra_tfvars: dict | None = None,
     ):
         super().__init__(
             "Reapply OpenStack Hypervisor Terraform plan",
@@ -440,7 +445,7 @@ class ReapplyHypervisorTerraformPlanStep(BaseStep):
         self.jhelper = jhelper
         self.manifest = manifest
         self.model = model
-        self.extra_tfvars = extra_tfvars
+        self.extra_tfvars = dict(extra_tfvars or {})
 
     def is_skip(self, context: StepContext) -> Result:
         """Determines if the step should be skipped or not.
@@ -465,6 +470,13 @@ class ReapplyHypervisorTerraformPlanStep(BaseStep):
         self.extra_tfvars["machine_model_uuid"] = self.jhelper.get_model_uuid(
             self.model
         )
+
+        try:
+            self.extra_tfvars["charm_base"] = self.jhelper.get_deployment_charm_base(
+                self.model, APPLICATION
+            )
+        except JujuException as e:
+            return Result(ResultType.FAILED, str(e))
 
         # Apply Network configs everytime reapply is called
         network_configs = get_external_network_configs(self.client)

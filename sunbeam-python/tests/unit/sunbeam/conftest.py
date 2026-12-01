@@ -108,6 +108,7 @@ def basic_jhelper():
     """Basic juju helper mock used by most test classes."""
     jhelper = Mock()
     jhelper.run_action.return_value = {}
+    jhelper.get_deployment_charm_base.return_value = "ubuntu@24.04"
     return jhelper
 
 
