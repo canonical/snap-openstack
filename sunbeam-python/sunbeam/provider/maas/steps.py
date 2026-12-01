@@ -56,6 +56,7 @@ from sunbeam.core.juju import (
     UnitNotFoundException,
 )
 from sunbeam.core.manifest import Manifest
+from sunbeam.core.ovn import OvnManager
 from sunbeam.core.steps import CreateLoadBalancerIPPoolsStep
 from sunbeam.core.terraform import TerraformHelper
 from sunbeam.lazy import LazyImport
@@ -76,7 +77,8 @@ from sunbeam.steps.juju import (
     ScaleJujuStep,
 )
 from sunbeam.steps.openstack import EndpointsConfigurationStep
-from sunbeam.versions import JUJU_BASE
+from sunbeam.steps.sunbeam_machine import SUNBEAM_MACHINE_ROLES
+from sunbeam.versions import MAAS_DEFAULT_BASE, SUPPORTED_RELEASE_BASES
 
 if typing.TYPE_CHECKING:
     from maas.client import bones  # type: ignore [import-untyped]
@@ -1154,14 +1156,16 @@ class MaasBootstrapJujuStep(BootstrapJujuStep):
         password: str,
         bootstrap_args: list[str] | None = None,
         proxy_settings: dict | None = None,
+        *,
+        base: str | None = None,
     ):
-        bootstrap_args = bootstrap_args or []
+        bootstrap_args = list(bootstrap_args or ())
         bootstrap_args.extend(
             (
                 "--bootstrap-constraints",
                 f"tags={maas_deployment.RoleTags.JUJU_CONTROLLER.value}",
                 "--bootstrap-base",
-                JUJU_BASE,
+                base or MAAS_DEFAULT_BASE,
             )
         )
         if proxy_settings:
@@ -1658,7 +1662,8 @@ class MaasDeployMachinesStep(BaseStep):
         self.deployment = deployment
         self.jhelper = jhelper
         self.model = model
-        self.manifest = manifest
+        self.requested_base = manifest.core.config.maas_base if manifest else None
+        self.base = self.requested_base or MAAS_DEFAULT_BASE
 
     def is_skip(self, context: StepContext) -> Result:
         """Determines if the step should be skipped or not."""
@@ -1670,6 +1675,8 @@ class MaasDeployMachinesStep(BaseStep):
 
         nodes_to_deploy = clusterd_nodes.copy()
         nodes_to_update = []
+        existing_workload_machines = []
+        existing_node_bases: list[tuple[list[str], str]] = []
         for node in clusterd_nodes:
             node_machine_id = node["machineid"]
             role = node.get("role")
@@ -1701,8 +1708,37 @@ class MaasDeployMachinesStep(BaseStep):
                         )
                     if node_machine_id == -1:
                         nodes_to_update.append(node)
+                    if not node.get("image_name"):
+                        existing_workload_machines.append(machine)
+                    if role and machine.base:
+                        existing_node_bases.append(
+                            (role, f"{machine.base.name}@{machine.base.channel}")
+                        )
                     nodes_to_deploy.remove(node)
                     break
+
+        self.base = self.requested_base or MAAS_DEFAULT_BASE
+        if (
+            self.requested_base is None
+            and existing_workload_machines
+            and any(not node.get("image_name") for node in nodes_to_deploy)
+        ):
+            bases = {
+                f"{machine.base.name}@{machine.base.channel}" if machine.base else ""
+                for machine in existing_workload_machines
+            }
+            if len(bases) != 1 or not bases.issubset(SUPPORTED_RELEASE_BASES.values()):
+                return Result(
+                    ResultType.FAILED,
+                    "Cannot infer one Ubuntu base from the existing MAAS workload "
+                    "machines. Set core.config.maas_base in the deployment manifest.",
+                )
+            self.base = bases.pop()
+
+        if failure := self._validate_provisioning_bases(
+            nodes_to_deploy, existing_node_bases
+        ):
+            return failure
 
         self.nodes_to_deploy = sorted(nodes_to_deploy, key=_node_deploy_order_key)
         self.nodes_to_update = nodes_to_update
@@ -1739,6 +1775,43 @@ class MaasDeployMachinesStep(BaseStep):
 
         return constraints
 
+    def _validate_provisioning_bases(
+        self, nodes: list[dict], existing_node_bases: list[tuple[list[str], str]]
+    ) -> Result | None:
+        placements = (
+            ("MicroOVN", OvnManager(self.client).get_roles_for_microovn()),
+            ("Sunbeam Machine", SUNBEAM_MACHINE_ROLES),
+        )
+        for application, roles in placements:
+            role_names = {role.name.lower() for role in roles}
+            new_bases = {
+                self._get_provisioning_base(node)
+                for node in nodes
+                if role_names.intersection(node.get("role") or [])
+            }
+            if not new_bases:
+                continue
+            selected_bases = new_bases | {
+                base
+                for node_roles, base in existing_node_bases
+                if role_names.intersection(node_roles)
+            }
+            if len(selected_bases) > 1:
+                bases = ", ".join(sorted(selected_bases))
+                return Result(
+                    ResultType.FAILED,
+                    f"{application} requires one Ubuntu base. The selected MAAS "
+                    f"machines would use {bases}. Tagged DPU images use ubuntu@24.04. "
+                    "Set core.config.maas_base to ubuntu@24.04 for a fresh "
+                    "deployment with tagged images, or use machines with a "
+                    "consistent base for these roles.",
+                )
+        return None
+
+    def _get_provisioning_base(self, node: dict) -> str:
+        """Keep the existing Noble base for tagged custom images."""
+        return SUPPORTED_RELEASE_BASES["noble"] if node.get("image_name") else self.base
+
     def _add_nodes_to_juju(self, context: StepContext, nodes: list[dict]) -> None:
         """Register clusterd nodes as Juju machines in the model."""
         for node in nodes:
@@ -1753,6 +1826,7 @@ class MaasDeployMachinesStep(BaseStep):
             juju_machine = self.jhelper.add_machine(
                 "system-id=" + node["systemid"],
                 self.model,
+                base=self._get_provisioning_base(node),
                 constraints=constraints,
             )
             self.client.cluster.update_node_info(
@@ -1831,12 +1905,15 @@ class MaasDeployInfraMachinesStep(BaseStep):
         deployment: maas_deployment.MaasDeployment,
         jhelper: JujuHelper,
         model: str,
+        *,
+        base: str | None = None,
     ):
         super().__init__("Deploy Infra machines", "Deploying infra machines")
         self.maas_client = maas_client
         self.deployment = deployment
         self.jhelper = jhelper
         self.model = model
+        self.base = base or MAAS_DEFAULT_BASE
 
     def is_skip(self, context: StepContext) -> Result:
         """Determines if the step should be skipped or not."""
@@ -1875,7 +1952,7 @@ class MaasDeployInfraMachinesStep(BaseStep):
             self.jhelper.add_machine(
                 "system-id=" + machine["system_id"],
                 self.model,
-                JUJU_BASE,
+                self.base,
                 constraints=[
                     "tags="
                     + maas_deployment.RoleTags.SUNBEAM.value

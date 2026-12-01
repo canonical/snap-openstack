@@ -22,6 +22,7 @@ def determine_version() -> str:
 SUPPORTED_RELEASE_BASES = {"noble": "ubuntu@24.04", "resolute": "ubuntu@26.04"}
 JUJU_CHANNEL = "3.6/stable"
 JUJU_BASE = "ubuntu@24.04"
+MAAS_DEFAULT_BASE = "ubuntu@26.04"
 OPENSTACK_CHANNEL = f"{determine_version()}/stable"
 RABBITMQ_CHANNEL = "4.0/stable"
 TRAEFIK_CHANNEL = "latest/stable"
