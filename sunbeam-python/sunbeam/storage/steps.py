@@ -79,6 +79,32 @@ SNAP_NAME_HA = "cinder-volume"
 SNAP_NAME_NON_HA = "cinder-volume_noha"
 
 
+def _fill_missing_cinder_volume_bases(
+    tfvars: dict,
+    jhelper: JujuHelper,
+    model: str,
+    *,
+    known_bases: dict[str, str] | None = None,
+) -> None:
+    """Resolve missing Cinder Volume bases before updating the saved entries."""
+    volumes = tfvars.get("cinder-volumes", {})
+    resolved = {}
+    for application, config in volumes.items():
+        if config.get("charm_base"):
+            continue
+        try:
+            base = (known_bases or {}).get(application)
+            resolved[application] = base or jhelper.get_deployment_charm_base(
+                model, application, machine_ids=config.get("machine_ids")
+            )
+        except JujuException as e:
+            raise JujuException(
+                f"Cannot preserve the base for Cinder Volume {model}/{application}: {e}"
+            ) from e
+    for application, base in resolved.items():
+        volumes[application]["charm_base"] = base
+
+
 class ValidateStoragePrerequisitesStep(BaseStep):
     """Validate that Sunbeam is bootstrapped and storage role is deployed."""
 
@@ -562,19 +588,43 @@ class BaseStorageBackendDeployStep(BaseStep):
 
         tfvars["model"] = model["model-uuid"]
 
-        # Remove backend if in current config, to ensure we remove the keys
-        # no longer used
-        backends.pop(backend_key, None)
+        saved_backend = backends.get(backend_key) or {}
         validated_config = self.backend_instance.config_type().model_validate(
             self.variables, by_name=True
         )
-        backends[backend_key] = self.backend_instance.build_terraform_vars(
-            self.deployment,
-            self.manifest,
-            self.backend_name,
-            validated_config,
+        principal = (
+            PRINCIPAL_HA_APPLICATION
+            if self.backend_instance.supports_ha_for(validated_config)
+            else PRINCIPAL_NON_HA_APPLICATION
         )
         try:
+            principal_vars = tfvars.get("cinder-volumes", {}).get(principal, {})
+            base = self.jhelper.get_deployment_charm_base(
+                self.model, principal, machine_ids=principal_vars.get("machine_ids")
+            )
+        except JujuException as e:
+            return Result(
+                ResultType.FAILED,
+                f"Cannot determine the base of {self.model}/{principal} "
+                f"for storage backend {backend_key}: {e}",
+            )
+
+        try:
+            _fill_missing_cinder_volume_bases(
+                tfvars, self.jhelper, self.model, known_bases={principal: base}
+            )
+        except JujuException as e:
+            return Result(ResultType.FAILED, str(e))
+
+        try:
+            backends[backend_key] = self.backend_instance.build_terraform_vars(
+                self.deployment,
+                self.manifest,
+                self.backend_name,
+                validated_config,
+                charm_base=base if base == "ubuntu@26.04" else None,
+                saved_charm_channel=saved_backend.get("charm_channel"),
+            )
             # Update Terraform variables and apply with merged map
             self.tfhelper.update_tfvars_and_apply_tf(
                 self.client,
@@ -599,11 +649,7 @@ class BaseStorageBackendDeployStep(BaseStep):
             "name": self.backend_name,
             "backend_type": self.backend_instance.backend_type,
             "config": validated_config.model_dump(exclude_none=True, by_alias=True),
-            "principal": (
-                PRINCIPAL_HA_APPLICATION
-                if self.backend_instance.supports_ha_for(validated_config)
-                else PRINCIPAL_NON_HA_APPLICATION
-            ),
+            "principal": principal,
             "model_uuid": model["model-uuid"],
         }
         try:
@@ -719,6 +765,11 @@ class BaseStorageBackendDestroyStep(BaseStep):
         LOG.info(
             "Remaining backends after removal: %s", list(tfvars["backends"].keys())
         )
+
+        try:
+            _fill_missing_cinder_volume_bases(tfvars, self.jhelper, self.model)
+        except JujuException as e:
+            return Result(ResultType.FAILED, str(e))
 
         # First update the configuration
         update_config(
@@ -922,8 +973,16 @@ class DeploySpecificCinderVolumeStep(BaseStep):
         charm_revision = cinder_volume.revision
         charm_channel = cinder_volume.channel
 
+        try:
+            charm_base = self.jhelper.get_deployment_charm_base(
+                self.model, application_name, machine_ids=machine_ids
+            )
+        except JujuException as e:
+            return Result(ResultType.FAILED, str(e))
+
         tfvars.setdefault("cinder-volumes", {})[application_name] = {
             "application_name": application_name,
+            "charm_base": charm_base,
             "charm_channel": charm_channel,
             "charm_revision": charm_revision,
             "charm_config": charm_config,
@@ -974,6 +1033,7 @@ class DeploySpecificCinderVolumeStep(BaseStep):
         tfvars["cinder-volumes"][application_name].update(self.extra_tfvars)
 
         try:
+            _fill_missing_cinder_volume_bases(tfvars, self.jhelper, self.model)
             self.tfhelper.update_tfvars_and_apply_tf(
                 self.client,
                 self.manifest,
@@ -1085,6 +1145,7 @@ class DestroySpecificCinderVolumeStep(BaseStep):
         tfvars.get("cinder-volumes", {}).pop(self.principal_application, None)
 
         try:
+            _fill_missing_cinder_volume_bases(tfvars, self.jhelper, self.model)
             self.tfhelper.update_tfvars_and_apply_tf(
                 self.client,
                 self.manifest,

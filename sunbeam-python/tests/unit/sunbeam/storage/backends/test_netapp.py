@@ -3,8 +3,11 @@
 
 """Tests for NetApp backend."""
 
+from types import SimpleNamespace
+
 import pytest
 
+from sunbeam.core.manifest import CharmManifest
 from sunbeam.storage.models import SecretDictField
 from tests.unit.sunbeam.storage.backends.test_common import BaseBackendTests
 
@@ -24,6 +27,49 @@ class TestNetAppBackend(BaseBackendTests):
     def test_charm_name_is_netapp_charm(self, backend):
         """Test that charm name is cinder-volume-netapp."""
         assert backend.charm_name == "cinder-volume-netapp"
+
+    @pytest.mark.parametrize(
+        ("base", "saved_channel", "manifest_channel", "expected_channel"),
+        [
+            ("ubuntu@24.04", None, None, "2026.1/edge"),
+            ("ubuntu@26.04", None, None, "2026.1/edge"),
+            ("ubuntu@24.04", "2024.1/edge", None, "2024.1/edge"),
+            ("ubuntu@26.04", "2026.1/edge", "2026.1/beta", "2026.1/beta"),
+        ],
+    )
+    def test_terraform_channel_prefers_manifest_then_saved_value(
+        self,
+        backend,
+        mock_deployment,
+        mock_manifest,
+        base,
+        saved_channel,
+        manifest_channel,
+        expected_channel,
+    ):
+        config = backend.config_type().model_validate(
+            {"san-ip": "192.0.2.10", "protocol": "iscsi"}
+        )
+        if manifest_channel:
+            charm = CharmManifest(channel=manifest_channel)
+            software = SimpleNamespace(charms={backend.charm_name: charm})
+            mock_manifest.storage.root = {
+                backend.backend_type: SimpleNamespace(
+                    root={"test-netapp": SimpleNamespace(software=software)}
+                )
+            }
+
+        tfvars = backend.build_terraform_vars(
+            mock_deployment,
+            mock_manifest,
+            "test-netapp",
+            config,
+            charm_base=base,
+            saved_charm_channel=saved_channel,
+        )
+
+        assert tfvars["charm_base"] == base
+        assert tfvars["charm_channel"] == expected_channel
 
     def test_supports_ha_defaults_false(self, backend):
         """Test that the static default is conservative when config is unknown."""

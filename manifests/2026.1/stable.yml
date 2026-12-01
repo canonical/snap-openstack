@@ -87,6 +87,10 @@ features:
   instance-recovery:
     software:
       charms:
+        consul-k8s:
+          channel: 1.19/stable
+        consul-client:
+          channel: 1.19/stable
         masakari-k8s:
           channel: 2026.1/stable
   ldap:
@@ -97,6 +101,8 @@ features:
   loadbalancer:
     software:
       charms:
+        manual-tls-certificates:
+          channel: 1/stable
         multus:
           channel: latest/stable
         octavia-k8s:
@@ -138,6 +144,12 @@ features:
           channel: 2026.1/stable
         openstack-exporter-k8s:
           channel: 2026.1/stable
+  tls:
+    ca:
+      software:
+        charms:
+          manual-tls-certificates:
+            channel: 1/stable
   validation:
     software:
       charms:

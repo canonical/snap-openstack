@@ -220,6 +220,7 @@ from sunbeam.utils import (
     DefaultableMappingParameter,
     click_option_show_hints,
 )
+from sunbeam.versions import MAAS_DEFAULT_BASE
 
 LOG = logging.getLogger(__name__)
 console = Console()
@@ -341,6 +342,7 @@ def bootstrap(
     deployment: MaasDeployment = ctx.obj
     # Validate manifest file
     manifest = deployment.get_manifest(manifest_path)
+    maas_base = manifest.core.config.maas_base or MAAS_DEFAULT_BASE
 
     LOG.debug("Manifest used for deployment - core: %s", manifest.core)
     LOG.debug("Manifest used for deployment - features: %s", manifest.features)
@@ -423,7 +425,7 @@ def bootstrap(
         # Remove the below step and dont pass controller charm as bootstrap
         # arguments once the above bug is fixed
         if proxy_settings:
-            plan.append(DownloadJujuControllerCharmStep(proxy_settings))
+            plan.append(DownloadJujuControllerCharmStep(proxy_settings, base=maas_base))
         plan.append(
             MaasBootstrapJujuStep(
                 maas_client,
@@ -433,6 +435,7 @@ def bootstrap(
                 deployment.juju_account.password,  # type: ignore
                 manifest.core.software.juju.bootstrap_args,
                 proxy_settings=proxy_settings,
+                base=maas_base,
             )
         )
         plan.append(
@@ -480,7 +483,7 @@ def bootstrap(
     )
     plan2.append(
         MaasDeployInfraMachinesStep(
-            maas_client, deployment, jhelper, deployment.infra_model
+            maas_client, deployment, jhelper, deployment.infra_model, base=maas_base
         )
     )
     plan2.append(

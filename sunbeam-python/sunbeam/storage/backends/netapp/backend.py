@@ -13,6 +13,7 @@ from rich.console import Console
 from sunbeam.core.manifest import StorageBackendConfig
 from sunbeam.storage.base import StorageBackendBase
 from sunbeam.storage.models import PEMCertificates, SecretDictField
+from sunbeam.versions import NETAPP_CHANNEL
 
 LOG = logging.getLogger(__name__)
 console = Console()
@@ -381,7 +382,7 @@ class NetAppBackend(StorageBackendBase):
     @property
     def charm_channel(self) -> str:
         """Return the default charm channel."""
-        return "2024.1/edge"
+        return NETAPP_CHANNEL
 
     @property
     def charm_revision(self) -> str | None:

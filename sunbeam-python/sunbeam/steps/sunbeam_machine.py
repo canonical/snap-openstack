@@ -25,11 +25,19 @@ SUNBEAM_MACHINE_UNIT_TIMEOUT = (
     1800  # 30 minutes, adding / removing units, can be multiple units in parallel
 )
 EPA_ORCHESTRATOR_APPLICATION = "epa-orchestrator"
+SUNBEAM_MACHINE_ROLES = (
+    Role.CONTROL,
+    Role.COMPUTE,
+    Role.STORAGE,
+    Role.REGION_CONTROLLER,
+)
 SUBORDINATE_APPLICATIONS = [EPA_ORCHESTRATOR_APPLICATION]
 
 
 class DeploySunbeamMachineApplicationStep(DeployMachineApplicationStep):
     """Deploy openstack-hyervisor application using Terraform cloud."""
+
+    uses_target_charm_base = True
 
     def __init__(
         self,
@@ -50,7 +58,7 @@ class DeploySunbeamMachineApplicationStep(DeployMachineApplicationStep):
             CONFIG_KEY,
             APPLICATION,
             model,
-            [Role.CONTROL, Role.COMPUTE, Role.STORAGE, Role.REGION_CONTROLLER],
+            list(SUNBEAM_MACHINE_ROLES),
             "Deploy sunbeam-machine",
             "Deploying Sunbeam Machine",
         )

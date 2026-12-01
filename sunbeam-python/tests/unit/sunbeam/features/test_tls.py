@@ -2,17 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import click
 import pytest
+import yaml
 
 import sunbeam.core.questions
+import sunbeam.features.tls.ca as tls_ca
 import sunbeam.features.tls.common as tls
 import sunbeam.features.tls.self_signed as self_signed
 import sunbeam.features.tls.vault as vault
 from sunbeam.core.common import ResultType
 from sunbeam.core.juju import ActionFailedException, LeaderNotFoundException
+from sunbeam.core.manifest import FeatureGroupManifest, Manifest
 from sunbeam.features.interface.utils import encode_base64_as_string
 
 
@@ -563,6 +567,35 @@ class FakeApp:
             self.units = dict(enumerate(units))
         else:
             self.units = units
+
+
+@pytest.mark.parametrize(
+    ("risk", "channel"),
+    [
+        ("stable", "1/stable"),
+        ("candidate", "1/candidate"),
+        ("beta", "1/beta"),
+        ("edge", "1/beta"),
+    ],
+)
+def test_ca_enable_uses_bundled_manual_tls_channel(deployment, risk, channel):
+    path = Path(__file__).resolve().parents[5] / "manifests" / "2026.1" / f"{risk}.yml"
+    data = yaml.safe_load(path.read_text())
+    group = FeatureGroupManifest.model_validate(data["features"]["tls"])
+    feature = tls_ca.CaTlsFeature()
+    feature._manifest = Manifest(features={"tls": group})
+
+    variables = feature.set_tfvars_on_enable(
+        deployment, tls_ca.CaTlsFeatureConfig(endpoints=["public"])
+    )
+
+    assert variables["manual-tls-certificates-channel"] == channel
+    assert (
+        data["features"]["loadbalancer"]["software"]["charms"][
+            "manual-tls-certificates"
+        ]["channel"]
+        == channel
+    )
 
 
 class TestSelfSignedTlsFeature:

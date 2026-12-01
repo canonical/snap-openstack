@@ -27,7 +27,7 @@ from sunbeam.core.k8s_track import (
 from sunbeam.core.manifest import AddManifestStep, Manifest
 from sunbeam.core.terraform import TerraformException, TerraformHelper
 from sunbeam.steps.k8s_upgrade import K8SCharmUpgradeStep
-from sunbeam.versions import DEPLOY_K8S_TFVAR_MAP
+from sunbeam.versions import DEPLOY_K8S_TFVAR_MAP, K8S_CHANNEL
 
 
 @pytest.fixture
@@ -212,14 +212,14 @@ def test_failed_first_apply_can_change_track_only_without_deployed_state(
     assert K8S_TRACK_CONFIG_KEY not in state
 
     corrected = deployment.parse_manifest(
-        {"core": {"software": {"charms": {"k8s": {"channel": "1.36/candidate"}}}}}
+        {"core": {"software": {"charms": {"k8s": {"channel": "1.36/stable"}}}}}
     )
     if partial_deployment:
         with pytest.raises(TerraformException, match="changes deployment track"):
             helper.update_tfvars_and_apply_tf(client, corrected, "TerraformVarsK8S")
         apply.assert_called_once()
     else:
-        apply.side_effect = do_apply("1.36/candidate", None)
+        apply.side_effect = do_apply("1.36/stable", None)
         helper.update_tfvars_and_apply_tf(client, corrected, "TerraformVarsK8S")
         assert state[K8S_TRACK_CONFIG_KEY] == {"track": "1.36"}
         with pytest.raises(CharmChannelError, match="changes deployment track"):
@@ -232,7 +232,7 @@ def test_failed_first_apply_can_change_track_only_without_deployed_state(
 def test_new_deployment_without_controller_uses_default(client, state):
     assert (
         K8STrackGuard(client, None, "machines").resolve(None, persist=True)
-        == "1.32/stable"
+        == K8S_CHANNEL
     )
     assert K8S_TRACK_CONFIG_KEY not in state
 
@@ -241,7 +241,7 @@ def test_new_deployment_without_controller_uses_default(client, state):
 def test_revision_lookup_without_controller(client, mocker, offline):
     juju = mocker.patch("sunbeam.core.juju.jubilant.Juju").return_value
     juju.cli.return_value = json.dumps(
-        {"channels": {"1.36": {"candidate": [{"revision": 200}]}}}
+        {"channels": {"1.36": {"stable": [{"revision": 200}]}}}
     )
     guard = K8STrackGuard(client, None, "machines")
     if offline:
@@ -249,20 +249,37 @@ def test_revision_lookup_without_controller(client, mocker, offline):
         with pytest.raises(
             CharmChannelError, match="Cannot verify Kubernetes revision"
         ):
-            guard.resolve("1.36/candidate", 200)
+            guard.resolve("1.36/stable", 200)
     else:
-        assert guard.resolve("1.36/candidate", 200) == "1.36/candidate"
+        assert guard.resolve("1.36/stable", 200) == "1.36/stable"
     juju.cli.assert_called_once_with(
         "info", "--format", "json", "k8s", include_model=False
     )
 
 
-def test_missing_application_uses_saved_legacy_track(guard, state, jhelper, client):
+@pytest.mark.parametrize("recorded", [False, True])
+def test_missing_application_uses_full_saved_channel(
+    guard, state, jhelper, client, recorded
+):
     client.cluster.list_terraform_plans.return_value = ["k8s-plan"]
-    state["TerraformVarsK8S"] = {"k8s_channel": "1.36/stable"}
+    state["TerraformVarsK8S"] = {"k8s_channel": "1.36/edge"}
+    if recorded:
+        state[K8S_TRACK_CONFIG_KEY] = {"track": "1.36"}
     jhelper.get_application.side_effect = ApplicationNotFoundException()
-    assert guard.resolve(None, persist=True) == "1.36/stable"
+
+    assert guard.resolve(None, persist=True) == "1.36/edge"
     assert state[K8S_TRACK_CONFIG_KEY] == {"track": "1.36"}
+
+
+def test_missing_application_rejects_saved_channel_on_a_different_track(
+    guard, state, jhelper
+):
+    state[K8S_TRACK_CONFIG_KEY] = {"track": "1.36"}
+    state["TerraformVarsK8S"] = {"k8s_channel": "1.32/stable"}
+    jhelper.get_application.side_effect = ApplicationNotFoundException()
+
+    with pytest.raises(CharmChannelError, match="saved Terraform.*different track"):
+        guard.resolve(None)
 
 
 def test_missing_deployment_evidence_does_not_guess_track(guard, client, jhelper):
@@ -421,7 +438,7 @@ def test_manifest_export_includes_effective_channel(
     result = CliRunner().invoke(generate, ["-f", str(path)], obj=deployment)
 
     assert result.exit_code == 0, result.output
-    assert f"channel: {deployed_channel or '1.32/stable'}" in path.read_text()
+    assert f"channel: {deployed_channel or K8S_CHANNEL}" in path.read_text()
     assert deployment.get_manifest().core.software.charms["k8s"].channel is None
 
 
