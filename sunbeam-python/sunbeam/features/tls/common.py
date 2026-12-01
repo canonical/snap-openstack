@@ -71,6 +71,12 @@ def manual_tls_certificates_channel(manifest: Manifest, feature_name: str) -> st
     return MANUAL_TLS_CERTIFICATES_CHANNEL
 
 
+class Certificate(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    certificate: str
+
+
 class TlsFeatureConfig(FeatureConfig):
     ca: str | None = None
     ca_chain: str | None = None
