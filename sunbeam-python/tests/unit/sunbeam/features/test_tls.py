@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import click
 import pytest
+import yaml
 
 import sunbeam.core.questions
 import sunbeam.features.tls.ca as tls_ca
@@ -567,16 +569,19 @@ class FakeApp:
             self.units = units
 
 
-def test_ca_enable_uses_manual_tls_channel_from_manifest(deployment):
-    group = FeatureGroupManifest.model_validate(
-        {
-            "ca": {
-                "software": {
-                    "charms": {"manual-tls-certificates": {"channel": "1/beta"}}
-                }
-            }
-        }
-    )
+@pytest.mark.parametrize(
+    ("risk", "channel"),
+    [
+        ("stable", "1/stable"),
+        ("candidate", "1/candidate"),
+        ("beta", "1/beta"),
+        ("edge", "1/beta"),
+    ],
+)
+def test_ca_enable_uses_bundled_manual_tls_channel(deployment, risk, channel):
+    path = Path(__file__).resolve().parents[5] / "manifests" / "2026.1" / f"{risk}.yml"
+    data = yaml.safe_load(path.read_text())
+    group = FeatureGroupManifest.model_validate(data["features"]["tls"])
     feature = tls_ca.CaTlsFeature()
     feature._manifest = Manifest(features={"tls": group})
 
@@ -584,7 +589,13 @@ def test_ca_enable_uses_manual_tls_channel_from_manifest(deployment):
         deployment, tls_ca.CaTlsFeatureConfig(endpoints=["public"])
     )
 
-    assert variables["manual-tls-certificates-channel"] == "1/beta"
+    assert variables["manual-tls-certificates-channel"] == channel
+    assert (
+        data["features"]["loadbalancer"]["software"]["charms"][
+            "manual-tls-certificates"
+        ]["channel"]
+        == channel
+    )
 
 
 class TestSelfSignedTlsFeature:

@@ -933,7 +933,7 @@ class TestIpRangesCheck:
 
 class TestMaasBootstrapJujuStep:
     @pytest.mark.parametrize(
-        ("base", "expected"), [(None, "ubuntu@24.04"), ("ubuntu@26.04", "ubuntu@26.04")]
+        ("base", "expected"), [(None, "ubuntu@26.04"), ("ubuntu@24.04", "ubuntu@24.04")]
     )
     def test_bootstrap_base(self, snap, mocker, base, expected):
         mocker.patch.object(maas_steps, "Snap", return_value=snap)
@@ -1404,9 +1404,9 @@ class TestMaasDeployMachinesStep:
     @pytest.mark.parametrize(
         ("configured_base", "custom_role", "incompatible_app"),
         [
-            ("ubuntu@26.04", "network", "MicroOVN"),
+            (None, "network", "MicroOVN"),
             ("ubuntu@24.04", "network", None),
-            ("ubuntu@26.04", "storage", "Sunbeam Machine"),
+            (None, "storage", "Sunbeam Machine"),
         ],
     )
     def test_rejects_incompatible_charm_bases_before_provisioning(
@@ -1483,7 +1483,7 @@ class TestMaasDeployMachinesStep:
         assert result.result_type == ResultType.COMPLETED
         assert maas_deploy_machines_step.client.cluster.update_node_info.call_count == 4
         for add_machine in maas_deploy_machines_step.jhelper.add_machine.call_args_list:
-            assert add_machine.kwargs["base"] == "ubuntu@24.04"
+            assert add_machine.kwargs["base"] == "ubuntu@26.04"
         assert (
             maas_deploy_machines_step.jhelper.wait_all_machines_deployed.call_count == 1
         )
@@ -1660,7 +1660,7 @@ class TestMaasDeployInfraMachinesStep:
         assert result.result_type == ResultType.COMPLETED
         assert maas_deploy_machines_step.jhelper.add_machine.call_count == 2
         for add_machine in maas_deploy_machines_step.jhelper.add_machine.call_args_list:
-            assert add_machine.args[2] == (base or "ubuntu@24.04")
+            assert add_machine.args[2] == (base or "ubuntu@26.04")
         assert (
             maas_deploy_machines_step.jhelper.wait_all_machines_deployed.call_count == 1
         )

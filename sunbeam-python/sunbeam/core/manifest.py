@@ -314,7 +314,7 @@ class CoreConfig(pydantic.BaseModel):
     bootstrap: _BootstrapConfig | None = None
     maas_base: typing.Literal["ubuntu@24.04", "ubuntu@26.04"] | None = Field(
         default=None,
-        description="Ubuntu base for MAAS provisioning (defaults to ubuntu@24.04)",
+        description="Ubuntu base for MAAS provisioning (defaults to ubuntu@26.04)",
     )
     database: str | None = None
     region: str | None = None

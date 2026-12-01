@@ -39,5 +39,5 @@ variable "endpoint_bindings" {
 variable "charm_base" {
   description = "Ubuntu base of the target Juju machines"
   type        = string
-  default     = "ubuntu@24.04"
+  default     = "ubuntu@26.04"
 }

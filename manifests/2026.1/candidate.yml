@@ -48,9 +48,9 @@ core:
       rabbitmq-k8s:
         channel: 4.0/candidate
       microcluster-token-distributor:
-        channel: v1/stable
+        channel: v1/candidate
       role-distributor:
-        channel: latest/stable
+        channel: latest/candidate
       sunbeam-ovn-proxy:
         channel: 2026.1/candidate
 features:
@@ -101,6 +101,8 @@ features:
   loadbalancer:
     software:
       charms:
+        manual-tls-certificates:
+          channel: 1/candidate
         multus:
           channel: latest/stable
         octavia-k8s:
@@ -142,6 +144,12 @@ features:
           channel: 2026.1/candidate
         openstack-exporter-k8s:
           channel: 2026.1/candidate
+  tls:
+    ca:
+      software:
+        charms:
+          manual-tls-certificates:
+            channel: 1/candidate
   validation:
     software:
       charms:
