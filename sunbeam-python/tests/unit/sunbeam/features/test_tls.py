@@ -588,16 +588,8 @@ class FakeApp:
             self.units = units
 
 
-@pytest.mark.parametrize(
-    ("risk", "channel"),
-    [
-        ("stable", "1/stable"),
-        ("candidate", "1/candidate"),
-        ("beta", "1/beta"),
-        ("edge", "1/beta"),
-    ],
-)
-def test_ca_enable_uses_bundled_manual_tls_channel(deployment, risk, channel):
+@pytest.mark.parametrize("risk", ["stable", "candidate", "beta", "edge"])
+def test_ca_enable_uses_bundled_manual_tls_channel(deployment, risk):
     path = Path(__file__).resolve().parents[5] / "manifests" / "2026.1" / f"{risk}.yml"
     data = yaml.safe_load(path.read_text())
     group = FeatureGroupManifest.model_validate(data["features"]["tls"])
@@ -608,12 +600,12 @@ def test_ca_enable_uses_bundled_manual_tls_channel(deployment, risk, channel):
         deployment, tls_ca.CaTlsFeatureConfig(endpoints=["public"])
     )
 
-    assert variables["manual-tls-certificates-channel"] == channel
+    assert variables["manual-tls-certificates-channel"] == "1/stable"
     assert (
         data["features"]["loadbalancer"]["software"]["charms"][
             "manual-tls-certificates"
         ]["channel"]
-        == channel
+        == "1/stable"
     )
 
 

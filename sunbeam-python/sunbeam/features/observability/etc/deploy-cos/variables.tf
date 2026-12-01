@@ -34,16 +34,11 @@ variable "config" {
   default     = {}
 }
 
-variable "cos-channel" {
-  description = "Operator channel for COS Lite deployment"
-  type        = string
-  default     = "1/stable"
-}
-
 variable "traefik-channel" {
   description = "Operator channel for COS Lite Traefik deployment"
   type        = string
   default     = "latest/stable"
+  nullable    = false
 }
 
 variable "traefik-revision" {
@@ -61,7 +56,8 @@ variable "traefik-config" {
 variable "alertmanager-channel" {
   description = "Operator channel for COS Lite Alert Manager deployment"
   type        = string
-  default     = "1/stable"
+  default     = "0.31/stable"
+  nullable    = false
 }
 
 variable "alertmanager-revision" {
@@ -79,7 +75,8 @@ variable "alertmanager-config" {
 variable "prometheus-channel" {
   description = "Operator channel for COS Lite Prometheus deployment"
   type        = string
-  default     = "1/stable"
+  default     = "3.11/stable"
+  nullable    = false
 }
 
 variable "prometheus-revision" {
@@ -97,7 +94,8 @@ variable "prometheus-config" {
 variable "grafana-channel" {
   description = "Operator channel for COS Lite Grafana deployment"
   type        = string
-  default     = "1/stable"
+  default     = "12.4/stable"
+  nullable    = false
 }
 
 variable "grafana-revision" {
@@ -115,7 +113,8 @@ variable "grafana-config" {
 variable "catalogue-channel" {
   description = "Operator channel for COS Lite Catalogue deployment"
   type        = string
-  default     = "1/stable"
+  default     = "3.0/stable"
+  nullable    = false
 }
 
 variable "catalogue-revision" {
@@ -133,7 +132,8 @@ variable "catalogue-config" {
 variable "loki-channel" {
   description = "Operator channel for COS Lite Loki deployment"
   type        = string
-  default     = "1/stable"
+  default     = "3.7/stable"
+  nullable    = false
 }
 
 variable "loki-revision" {
