@@ -79,6 +79,7 @@ from sunbeam.features.tls.common import (
     CA_MANUAL_TLS_CERTIFICATE_INTERFACE,
     get_outstanding_certificate_requests,
     handle_list_outstanding_csrs,
+    manual_tls_certificates_channel,
 )
 from sunbeam.steps.k8s import (
     K8S_CONFIG_KEY,
@@ -1427,9 +1428,11 @@ class UpdateOctaviaAmphoraConfigStep(BaseStep, JujuStepHelper):
                 CA_MANUAL_TLS_CERTIFICATE if cfg.amphora_enabled else None
             ),
             # Ensure the charm is deployed from the correct channel.
-            "manual-tls-certificates-channel": MANUAL_TLS_CERTIFICATES_CHANNEL
-            if cfg.amphora_enabled
-            else None,
+            "manual-tls-certificates-channel": (
+                manual_tls_certificates_channel(self.manifest, "loadbalancer")
+                if cfg.amphora_enabled
+                else None
+            ),
         }
         try:
             self.openstack_tfhelper.update_tfvars_and_apply_tf(

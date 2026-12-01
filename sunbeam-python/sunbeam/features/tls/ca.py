@@ -49,6 +49,7 @@ from sunbeam.features.tls.common import (
     TlsFeatureConfig,
     certificate_questions,
     handle_list_outstanding_csrs,
+    manual_tls_certificates_channel,
 )
 from sunbeam.utils import click_option_show_hints, pass_method_obj
 
@@ -149,7 +150,9 @@ class CaTlsFeature(TlsFeature):
         """Set terraform variables to enable the application."""
         tfvars: dict[str, str | bool] = {
             "traefik-to-tls-provider": CA_MANUAL_TLS_CERTIFICATE,
-            "manual-tls-certificates-channel": "1/stable",
+            "manual-tls-certificates-channel": manual_tls_certificates_channel(
+                self.manifest, self.name.removeprefix("tls.")
+            ),
         }
         if "public" in config.endpoints:
             tfvars.update({"enable-tls-for-public-endpoint": True})

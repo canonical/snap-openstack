@@ -8,11 +8,13 @@ import click
 import pytest
 
 import sunbeam.core.questions
+import sunbeam.features.tls.ca as tls_ca
 import sunbeam.features.tls.common as tls
 import sunbeam.features.tls.self_signed as self_signed
 import sunbeam.features.tls.vault as vault
 from sunbeam.core.common import ResultType
 from sunbeam.core.juju import ActionFailedException, LeaderNotFoundException
+from sunbeam.core.manifest import FeatureGroupManifest, Manifest
 from sunbeam.features.interface.utils import encode_base64_as_string
 
 
@@ -563,6 +565,26 @@ class FakeApp:
             self.units = dict(enumerate(units))
         else:
             self.units = units
+
+
+def test_ca_enable_uses_manual_tls_channel_from_manifest(deployment):
+    group = FeatureGroupManifest.model_validate(
+        {
+            "ca": {
+                "software": {
+                    "charms": {"manual-tls-certificates": {"channel": "1/beta"}}
+                }
+            }
+        }
+    )
+    feature = tls_ca.CaTlsFeature()
+    feature._manifest = Manifest(features={"tls": group})
+
+    variables = feature.set_tfvars_on_enable(
+        deployment, tls_ca.CaTlsFeatureConfig(endpoints=["public"])
+    )
+
+    assert variables["manual-tls-certificates-channel"] == "1/beta"
 
 
 class TestSelfSignedTlsFeature:
