@@ -129,7 +129,9 @@ class K8STrackGuard:
         except ConfigItemNotFoundException:
             return None
 
-    def _existing_track(self, observed_track: str | None) -> str | None:
+    def _existing_track(
+        self, observed_track: str | None, saved_tfvars: dict | None
+    ) -> str | None:
         bootstrapped = self.client.cluster.check_sunbeam_bootstrapped() in (
             True,
             "True",
@@ -143,7 +145,7 @@ class K8STrackGuard:
                 raise CharmChannelError(
                     "Cannot verify the deployed Kubernetes track without Juju."
                 )
-            return self._legacy_track(observed_track, self._legacy_tfvars())
+            return self._legacy_track(observed_track, saved_tfvars)
         return None
 
     def _new_track(self, requested_track: str | None) -> str:
@@ -238,14 +240,17 @@ class K8STrackGuard:
                 )
             observed_track = channel_track(_k8s_channel(app.charm_channel))
 
+        saved_tfvars = (
+            self._legacy_tfvars() if recorded_track is None or app is None else None
+        )
         existing = None
         if recorded_track is None:
-            existing = self._existing_track(observed_track)
+            existing = self._existing_track(observed_track, saved_tfvars)
             track = existing or self._new_track(requested_track)
         else:
             track = recorded_track
             if self.jhelper is None and (
-                self._legacy_tfvars() is not None
+                saved_tfvars is not None
                 or self.client.cluster.check_sunbeam_bootstrapped() in (True, "True")
             ):
                 raise CharmChannelError(
@@ -280,9 +285,25 @@ class K8STrackGuard:
                 "Use managed-etcd or an external etcd datastore."
             )
 
+        saved_channel = None
+        if (
+            requested_channel is None
+            and app is None
+            and (recorded_track or existing)
+            and saved_tfvars is not None
+            and saved_tfvars.get("k8s_channel") is not None
+        ):
+            if recorded_track is not None:
+                self._legacy_track(track, saved_tfvars)
+            saved_channel = _k8s_channel(saved_tfvars["k8s_channel"])
+
         if persist and recorded_track is None and existing:
             update_config(self.client, K8S_TRACK_CONFIG_KEY, {"track": track})
 
         if requested_channel is not None:
             return requested_channel
-        return app.charm_channel if app is not None else f"{track}/stable"
+        if app is not None:
+            return app.charm_channel
+        if recorded_track is None and existing is None:
+            return K8S_CHANNEL
+        return saved_channel or f"{track}/stable"
