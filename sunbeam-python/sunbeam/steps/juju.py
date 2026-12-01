@@ -1596,11 +1596,12 @@ class UpdateJujuModelConfigStep(BaseStep):
 class DownloadJujuControllerCharmStep(BaseStep, JujuStepHelper):
     """Download Juju Controller Charm."""
 
-    def __init__(self, proxy_settings: dict | None = None):
+    def __init__(self, proxy_settings: dict | None = None, *, base: str = JUJU_BASE):
         super().__init__(
             "Download Controller Charm", "Downloading Juju Controller Charm"
         )
         self.proxy_settings = proxy_settings or {}
+        self.base = base
 
     def is_skip(self, context: StepContext) -> Result:
         """Determines if the step should be skipped or not."""
@@ -1632,7 +1633,7 @@ class DownloadJujuControllerCharmStep(BaseStep, JujuStepHelper):
                 "--channel",
                 JUJU_CHANNEL,
                 "--base",
-                JUJU_BASE,
+                self.base,
                 json_format=False,
                 env=env,
                 cwd=download_dir,
