@@ -42,7 +42,7 @@ dependencies = [
     "pydantic; python_version < '3.14'",                                                                          # For Manifest dataclasses
     "pydantic>=2.12; python_version >= '3.14'",
     "pyroute2",
-    "python-libmaas",
+    "python-libmaas @ git+https://github.com/hemanthnakkina/python-libmaas@122b48a57f9a49700d9cd1d5c3a7ca4a4c340563",
     "pyyaml>=6.0",
     "requests",
     "requests-unixsocket",                                                                                       # Used for communication with snapd socket

@@ -2839,21 +2839,18 @@ wheels = [
 [[package]]
 name = "python-libmaas"
 version = "0.6.8"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/hemanthnakkina/python-libmaas?rev=122b48a57f9a49700d9cd1d5c3a7ca4a4c340563#122b48a57f9a49700d9cd1d5c3a7ca4a4c340563" }
 dependencies = [
     { name = "aiohttp" },
     { name = "argcomplete" },
     { name = "colorclass" },
     { name = "macaroonbakery" },
     { name = "oauthlib" },
+    { name = "packaging" },
     { name = "pymongo" },
     { name = "pytz" },
     { name = "pyyaml" },
     { name = "terminaltables" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/01/0b/2f3522042ed02a307d702f97dbed03aa9d68158a935af2688c5f9db413c1/python-libmaas-0.6.8.tar.gz", hash = "sha256:9a6a02add6b48705373449b8cd4c9de86ed666539930ba3936793002d7056826", size = 109046, upload-time = "2022-08-17T10:42:38.336Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/dc/14/72ff5c780ba6588086d6b97aaee0674df29a20d46f3bb72826f178153e83/python_libmaas-0.6.8-py3-none-any.whl", hash = "sha256:152bd66e77c19efe90d0d78b50c88fa37511ad0b75d4d293e5fc79fab6bf794c", size = 140174, upload-time = "2022-08-17T10:42:36.299Z" },
 ]
 
 [[package]]
@@ -3700,7 +3697,7 @@ requires-dist = [
     { name = "python-heatclient", marker = "extra == 'openstackclients'" },
     { name = "python-ironicclient", marker = "extra == 'openstackclients'" },
     { name = "python-keystoneclient", marker = "extra == 'openstackclients'" },
-    { name = "python-libmaas" },
+    { name = "python-libmaas", git = "https://github.com/hemanthnakkina/python-libmaas?rev=122b48a57f9a49700d9cd1d5c3a7ca4a4c340563" },
     { name = "python-magnumclient", marker = "extra == 'openstackclients'" },
     { name = "python-manilaclient", marker = "extra == 'openstackclients'" },
     { name = "python-masakariclient", marker = "extra == 'openstackclients'" },
