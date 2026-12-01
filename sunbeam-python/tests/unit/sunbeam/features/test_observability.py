@@ -419,10 +419,36 @@ class TestDeployObservabilityAgentStep:
         ]
         assert overrides["opentelemetry-collector-base"] == f"ubuntu@{channel}"
 
+    @pytest.mark.parametrize("principal_exists", [False, True])
+    def test_run_fails_without_machine_principal_base(
+        self,
+        deployment,
+        tfhelper,
+        jhelper,
+        observabilityfeature,
+        step_context,
+        principal_exists,
+    ):
+        deployment.openstack_machines_model = "openstack-machines"
+        jhelper.get_model_status.return_value.apps = (
+            {"sunbeam-machine": Mock(base=None)} if principal_exists else {}
+        )
+        step = observability_feature.DeployObservabilityAgentStep(
+            deployment, Mock(), observabilityfeature, tfhelper, jhelper
+        )
+
+        result = step.run(step_context)
+
+        assert result.result_type == ResultType.FAILED
+        assert "'sunbeam-machine' in model 'openstack-machines'" in result.message
+        tfhelper.update_tfvars_and_apply_tf.assert_not_called()
+        jhelper.wait_application_ready.assert_not_called()
+
     def test_run_connects_both_microovn_architectures_and_supported_agents(
         self, deployment, tfhelper, jhelper, observabilityfeature, step_context
     ):
         jhelper.get_model_status.return_value.apps = {
+            "sunbeam-machine": Mock(base=FormattedBase(name="ubuntu", channel="24.04")),
             "microovn": Mock(),
             "microovn-arm64": Mock(),
             "openstack-network-agents": Mock(charm_name="openstack-network-agents"),
@@ -460,6 +486,9 @@ class TestDeployObservabilityAgentStep:
         """Microovn is not added when it does not exist in the model."""
         jhelper.get_model_status.return_value = Mock(
             apps={
+                "sunbeam-machine": Mock(
+                    base=FormattedBase(name="ubuntu", channel="24.04")
+                ),
                 "openstack-hypervisor": Mock(),
             }
         )
@@ -653,6 +682,31 @@ class TestDeployObservabilityAgentInfraStep:
             observability_feature.SUNBEAM_CLUSTERD_APP
         ]
         assert "opentelemetry-collector-config" not in override_tfvars
+
+    @pytest.mark.parametrize("principal_exists", [False, True])
+    def test_run_fails_without_infra_principal_base(
+        self,
+        deployment,
+        tfhelper,
+        jhelper,
+        observabilityfeature,
+        step_context,
+        principal_exists,
+    ):
+        deployment.infra_model = "openstack-infra"
+        jhelper.get_model_status.return_value.apps = (
+            {"sunbeam-clusterd": Mock(base=None)} if principal_exists else {}
+        )
+        step = observability_feature.DeployObservabilityAgentInfraStep(
+            deployment, observabilityfeature, tfhelper, jhelper
+        )
+
+        result = step.run(step_context)
+
+        assert result.result_type == ResultType.FAILED
+        assert "'sunbeam-clusterd' in model 'openstack-infra'" in result.message
+        tfhelper.update_tfvars_and_apply_tf.assert_not_called()
+        jhelper.wait_application_ready.assert_not_called()
 
     def test_run_tf_apply_failed(
         self,
