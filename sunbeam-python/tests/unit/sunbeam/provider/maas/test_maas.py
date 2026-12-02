@@ -32,6 +32,7 @@ from sunbeam.provider.maas.deployment import (
 from sunbeam.provider.maas.steps import (
     ActionFailedException,
     AddMaasDeployment,
+    DeploymentMachinesCheck,
     DeploymentRolesCheck,
     IpRangesCheck,
     MaasAddMachinesToClusterdStep,
@@ -47,6 +48,7 @@ from sunbeam.provider.maas.steps import (
     MachineComputeNicCheck,
     MachineNetworkCheck,
     MachineRequirementsCheck,
+    MachineRoleCombinationCheck,
     MachineRolesCheck,
     MachineRootDiskCheck,
     MachineStorageCheck,
@@ -303,6 +305,87 @@ class TestMachineStorageCheck:
         assert result.message and "machine has no role assigned" in result.message
 
 
+class TestMachineRoleCombinationCheck:
+    def test_compute_and_network_split_roles_disabled(self):
+        machine = {
+            "hostname": "test_machine",
+            "roles": [RoleTags.COMPUTE.value, RoleTags.NETWORK.value],
+        }
+        result = MachineRoleCombinationCheck(machine).run()
+        assert result.passed is DiagnosticResultType.FAILURE
+        assert result.details["machine"] == "test_machine"
+        assert result.message == "machine has both compute and network roles."
+
+    def test_diagnostics_enable_required_gates_before_split_roles(self):
+        machine = {
+            "hostname": "test_machine",
+            "roles": [RoleTags.COMPUTE.value, RoleTags.NETWORK.value],
+        }
+        result = MachineRoleCombinationCheck(machine).run()
+        diagnostics = result.diagnostics
+        assert diagnostics is not None
+        assert "Remove the compute or network tag" in diagnostics
+        microovn = "sudo snap set openstack feature.microovn-sdn=true"
+        split_roles = "sudo snap set openstack feature.split-roles=true"
+        assert microovn in diagnostics
+        assert split_roles in diagnostics
+        assert diagnostics.index(microovn) < diagnostics.index(split_roles)
+
+    @patch("sunbeam.provider.maas.steps.split_roles_enabled", return_value=True)
+    def test_compute_and_network_split_roles_enabled(self, _):
+        machine = {
+            "hostname": "test_machine",
+            "roles": [RoleTags.COMPUTE.value, RoleTags.NETWORK.value],
+        }
+        result = MachineRoleCombinationCheck(machine).run()
+        assert result.passed is DiagnosticResultType.SUCCESS
+
+    @pytest.mark.parametrize(
+        "roles",
+        [
+            [],
+            [RoleTags.COMPUTE.value, RoleTags.STORAGE.value],
+            [RoleTags.CONTROL.value, RoleTags.NETWORK.value],
+        ],
+    )
+    def test_non_conflicting_roles(self, roles):
+        machine = {"hostname": "test_machine", "roles": roles}
+        result = MachineRoleCombinationCheck(machine).run()
+        assert result.passed is DiagnosticResultType.SUCCESS
+
+    def test_machine_roles_check_unaffected(self):
+        """The generic roles check keeps reporting the assigned roles."""
+        machine = {
+            "hostname": "test_machine",
+            "roles": [RoleTags.COMPUTE.value, RoleTags.NETWORK.value],
+        }
+        result = MachineRolesCheck(machine).run()
+        assert result.passed is DiagnosticResultType.SUCCESS
+
+
+class TestDeploymentMachinesCheckRoleCombination:
+    def test_runs_role_combination_check_per_machine(self, mocker):
+        run_check_list = mocker.patch(
+            "sunbeam.provider.maas.steps._run_check_list", return_value=[]
+        )
+        machines = [
+            {"hostname": "node1", "roles": [RoleTags.CONTROL.value]},
+            {
+                "hostname": "node2",
+                "roles": [RoleTags.COMPUTE.value, RoleTags.NETWORK.value],
+            },
+        ]
+        DeploymentMachinesCheck(Mock(), machines).run()
+        checks = run_check_list.call_args.args[0]
+        combination_checks = [
+            check for check in checks if isinstance(check, MachineRoleCombinationCheck)
+        ]
+        assert [check.machine["hostname"] for check in combination_checks] == [
+            "node1",
+            "node2",
+        ]
+
+
 class TestValidateDeploymentCommand:
     def test_exit_nonzero_on_failed_checks(self, mocker):
         runner = CliRunner()
@@ -409,6 +492,33 @@ class TestValidateMachineCommand:
         result = runner.invoke(validate_machine_cmd, ["node1"], obj=deployment)
 
         assert result.exit_code == 0
+
+    def test_runs_role_combination_check(self, mocker):
+        runner = CliRunner()
+        deployment = MaasDeployment(name="test", token="token", url="url")
+
+        mocker.patch("sunbeam.provider.maas.commands.run_preflight_checks")
+        mocker.patch(
+            "sunbeam.provider.maas.commands.MaasClient.from_deployment",
+            return_value=Mock(),
+        )
+        mocker.patch(
+            "sunbeam.provider.maas.commands.get_machine",
+            return_value={"hostname": "node1"},
+        )
+        run_checks = mocker.patch(
+            "sunbeam.provider.maas.commands._run_maas_checks",
+            return_value=[{"passed": DiagnosticResultType.SUCCESS.value}],
+        )
+        mocker.patch(
+            "sunbeam.provider.maas.commands._save_report",
+            return_value="/tmp/report.yaml",
+        )
+
+        runner.invoke(validate_machine_cmd, ["node1"], obj=deployment)
+
+        checks = run_checks.call_args.args[0]
+        assert any(isinstance(c, MachineRoleCombinationCheck) for c in checks)
 
     def test_run_with_not_storage_node(self):
         machine = {
@@ -1112,6 +1222,50 @@ class TestMaasAddMachinesToClusterdStep:
             return_value=[
                 {"hostname": "machine1", "roles": [RoleTags.CONTROL.value]},
                 {"hostname": "machine2", "roles": [RoleTags.COMPUTE.value]},
+            ],
+        )
+        maas_add_machines_to_clusterd_step.client.cluster.list_nodes.return_value = []
+        result = maas_add_machines_to_clusterd_step.is_skip(step_context)
+        assert result.result_type == ResultType.COMPLETED
+
+    def test_is_skip_with_compute_and_network_roles_split_roles_disabled(
+        self,
+        mocker,
+        maas_add_machines_to_clusterd_step,
+        step_context,
+    ):
+        mocker.patch(
+            "sunbeam.provider.maas.client.list_machines",
+            return_value=[
+                {"hostname": "machine1", "roles": [RoleTags.CONTROL.value]},
+                {
+                    "hostname": "machine2",
+                    "roles": [RoleTags.COMPUTE.value, RoleTags.NETWORK.value],
+                },
+            ],
+        )
+        maas_add_machines_to_clusterd_step.client.cluster.list_nodes.return_value = []
+        result = maas_add_machines_to_clusterd_step.is_skip(step_context)
+        assert result.result_type == ResultType.FAILED
+        assert "machine2" in result.message
+        assert "machine1" not in result.message
+        maas_add_machines_to_clusterd_step.client.cluster.list_nodes.assert_not_called()
+
+    @patch("sunbeam.provider.maas.steps.split_roles_enabled", return_value=True)
+    def test_is_skip_with_compute_and_network_roles_split_roles_enabled(
+        self,
+        _,
+        mocker,
+        maas_add_machines_to_clusterd_step,
+        step_context,
+    ):
+        mocker.patch(
+            "sunbeam.provider.maas.client.list_machines",
+            return_value=[
+                {
+                    "hostname": "machine1",
+                    "roles": [RoleTags.COMPUTE.value, RoleTags.NETWORK.value],
+                },
             ],
         )
         maas_add_machines_to_clusterd_step.client.cluster.list_nodes.return_value = []
