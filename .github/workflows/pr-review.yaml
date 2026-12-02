@@ -1,0 +1,29 @@
+name: PR Review
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pull request number
+        required: true
+        type: string
+      head-sha:
+        description: Full PR head SHA
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+jobs:
+  review:
+    uses: canonical/openstack-agentic-skills/.github/workflows/review.lock.yml@135d12c6580fed61e6aacd0f1faefa07aec02ee8
+    with:
+      pr-number: ${{ inputs.pr-number }}
+      head-sha: ${{ inputs.head-sha }}
+      profile: public-default
+    secrets:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
