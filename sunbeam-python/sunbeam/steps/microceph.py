@@ -576,12 +576,25 @@ class ConfigureMicrocephOSDStep(BaseStep):
                 ResultType.COMPLETED or ResultType.FAILED otherwise
         """
         # Fail if no disks are available at all
-        # (either already bootstraped or ready for config)
+        # (either already bootstrapped or ready for config)
         if not self.disks and not self.osd_disks:
-            LOG.debug("Failed in ConfigureMicrocephOSDStep skip check")
-            return Result(
-                ResultType.FAILED, "No disks are available for Microceph OSDs"
+            LOG.debug(
+                "Failed in ConfigureMicrocephOSDStep skip check;"
+                "no OSD devices selected and none configured"
             )
+            message = (
+                "No unpartitioned disks are available for Microceph OSDs."
+                "Set `microceph_config.<node>.osd_devices` in the deployment "
+                "manifest."
+            )
+            if len(self.unpartitioned_disks) > 0:
+                disks = ",".join(self.unpartitioned_disks)
+                message = (
+                    f"No OSD devices selected; available disks: {disks}; "
+                    "Set `microceph_config.<node>.osd_devices` in the deployment "
+                    "manifest."
+                )
+            return Result(ResultType.FAILED, message)
 
         if not self.disks:
             LOG.debug(
