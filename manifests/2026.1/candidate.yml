@@ -88,9 +88,9 @@ features:
     software:
       charms:
         consul-k8s:
-          channel: 1.19/candidate
+          channel: 2.1/candidate
         consul-client:
-          channel: 1.19/candidate
+          channel: 2.1/candidate
         masakari-k8s:
           channel: 2026.1/candidate
   ldap:
