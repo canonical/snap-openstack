@@ -14,7 +14,6 @@ from sunbeam.core.terraform import TerraformException
 from sunbeam.features.vault.feature import VaultCommandFailedException
 from sunbeam.steps.charm_upgrade import CharmRefreshDecision
 from sunbeam.steps.vault import (
-    CHARM_BASE,
     VAULT_CHANNEL,
     VaultCharmUpgradeStep,
 )
@@ -162,7 +161,6 @@ class TestVaultCharmUpgradeStep:
             "openstack",
             channel=VAULT_CHANNEL,
             revision=None,
-            base=CHARM_BASE,
             trust=True,
         )
         assert basic_jhelper.wait_until_desired_status.call_count == 2
@@ -195,7 +193,6 @@ class TestVaultCharmUpgradeStep:
             "openstack",
             channel="1.18/stable",
             revision=None,
-            base=CHARM_BASE,
             trust=True,
         )
         basic_tfhelper = step.tfhelper
