@@ -133,6 +133,8 @@ features:
           channel: 2026.1/candidate
         manila-data:
           channel: 2026.1/candidate
+          config:
+            snap-channel: 2026.1/candidate
   telemetry:
     software:
       charms:
