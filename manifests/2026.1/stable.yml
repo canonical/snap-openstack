@@ -133,6 +133,8 @@ features:
           channel: 2026.1/stable
         manila-data:
           channel: 2026.1/stable
+          config:
+            snap-channel: 2026.1/edge
   telemetry:
     software:
       charms:

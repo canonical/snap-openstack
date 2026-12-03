@@ -133,6 +133,8 @@ features:
           channel: 2026.1/beta
         manila-data:
           channel: 2026.1/beta
+          config:
+            snap-channel: 2026.1/beta
   telemetry:
     software:
       charms:
