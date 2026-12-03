@@ -115,6 +115,7 @@ from sunbeam.provider.maas.steps import (
     MachineComputeNicCheck,
     MachineNetworkCheck,
     MachineRequirementsCheck,
+    MachineRoleCombinationCheck,
     MachineRolesCheck,
     MachineRootDiskCheck,
     MachineStorageCheck,
@@ -1616,6 +1617,7 @@ def validate_machine_cmd(ctx: click.Context, machine: str):
             sys.exit(1)
     validation_checks = [
         MachineRolesCheck(machine_obj),
+        MachineRoleCombinationCheck(machine_obj),
         MachineNetworkCheck(deployment, machine_obj),
         MachineStorageCheck(machine_obj),
         MachineComputeNicCheck(machine_obj),
