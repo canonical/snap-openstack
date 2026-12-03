@@ -142,6 +142,11 @@ features:
           channel: 2026.1/candidate
         openstack-exporter-k8s:
           channel: 2026.1/candidate
+  vault:
+    software:
+      charms:
+        vault-k8s:
+          channel: 2.0/candidate
   validation:
     software:
       charms:
