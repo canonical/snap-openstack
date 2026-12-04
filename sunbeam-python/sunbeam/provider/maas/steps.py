@@ -56,7 +56,7 @@ from sunbeam.core.juju import (
 from sunbeam.core.manifest import Manifest
 from sunbeam.core.steps import CreateLoadBalancerIPPoolsStep
 from sunbeam.core.terraform import TerraformHelper
-from sunbeam.feature_gates import split_roles_enabled
+from sunbeam.feature_gates import FEATURE_GATES, split_roles_enabled
 from sunbeam.lazy import LazyImport
 from sunbeam.provider.common import nic_utils
 from sunbeam.steps import clusterd
@@ -92,6 +92,53 @@ Roles can be assigned to a machine by applying tags in MAAS.
 More on assigning tags: https://maas.io/docs/how-to-use-machine-tags
 """
 MACHINE_DEPLOY_TIMEOUT = 3600
+
+
+SPLIT_ROLES_GATE = "feature.split-roles"
+
+
+def _compute_network_roles_conflict_error() -> str:
+    """Explain why compute and network roles conflict and how to fix it.
+
+    The split-roles gate cannot be enabled on its own (it is rejected unless
+    the gates it requires, e.g. feature.microovn-sdn, are enabled too), so the
+    gates to enable are derived from FEATURE_GATES rather than hard-coded.
+    """
+    required = FEATURE_GATES.get(SPLIT_ROLES_GATE, {}).get("requires", [])
+    required_gates = list(required) if isinstance(required, list) else []
+    commands = "\n".join(
+        f"    sudo snap set openstack {gate}=true"
+        for gate in [*required_gates, SPLIT_ROLES_GATE]
+    )
+    compute = maas_deployment.RoleTags.COMPUTE.value
+    network = maas_deployment.RoleTags.NETWORK.value
+    requires_note = (
+        f" Split roles requires {', '.join(required_gates)}, so enable"
+        f" {'it' if len(required_gates) == 1 else 'them'} first:"
+        if required_gates
+        else ""
+    )
+    return (
+        f"The {compute} and {network} roles are mutually exclusive unless"
+        f" {SPLIT_ROLES_GATE} is enabled.\n"
+        f"Remove the {compute} or {network} tag from the machine in MAAS.\n"
+        f"To keep both roles on the machine, enable split roles"
+        f" instead.{requires_note}\n"
+        f"{commands}\n"
+    )
+
+
+def has_conflicting_compute_network_roles(roles: Sequence[str]) -> bool:
+    """Return True if roles combine compute and network without split roles.
+
+    Without the split-roles feature gate, compute and network roles are
+    mutually exclusive, matching the local provider's bootstrap/join checks.
+    """
+    return (
+        maas_deployment.RoleTags.COMPUTE.value in roles
+        and maas_deployment.RoleTags.NETWORK.value in roles
+        and not split_roles_enabled()
+    )
 
 
 class AddMaasDeployment(BaseStep):
@@ -400,6 +447,32 @@ class MachineStorageCheck(DiagnosticsCheck):
         )
 
 
+class MachineRoleCombinationCheck(DiagnosticsCheck):
+    """Check machine is not assigned roles that cannot be combined."""
+
+    def __init__(self, machine: dict):
+        super().__init__(
+            "Role combination check",
+            "Checking role combination",
+        )
+        self.machine = machine
+
+    def run(self) -> DiagnosticsResult:
+        """Fail if compute and network roles are combined without split roles."""
+        assigned_roles = self.machine["roles"]
+        if has_conflicting_compute_network_roles(assigned_roles):
+            return DiagnosticsResult.fail(
+                self.name,
+                "machine has both compute and network roles.",
+                diagnostics=_compute_network_roles_conflict_error(),
+                machine=self.machine["hostname"],
+            )
+        return DiagnosticsResult.success(
+            self.name,
+            machine=self.machine["hostname"],
+        )
+
+
 class MachineComputeNicCheck(DiagnosticsCheck):
     """Check machine has a neutron-tagged nic assigned if required."""
 
@@ -660,6 +733,7 @@ class DeploymentMachinesCheck(DiagnosticsCheck):
         checks: list[DiagnosticsCheck] = []
         for machine in self.machines:
             checks.append(MachineRolesCheck(machine))
+            checks.append(MachineRoleCombinationCheck(machine))
             checks.append(MachineNetworkCheck(self.deployment, machine))
             checks.append(MachineStorageCheck(machine))
             checks.append(MachineComputeNicCheck(machine))
@@ -1440,6 +1514,18 @@ class MaasAddMachinesToClusterdStep(BaseStep):
         LOG.debug("Machines containing worker roles: %s", filtered_machines)
         if filtered_machines is None or len(filtered_machines) == 0:
             return Result(ResultType.FAILED, "Maas deployment has no machines.")
+        conflicting = sorted(
+            machine["hostname"]
+            for machine in filtered_machines
+            if has_conflicting_compute_network_roles(machine["roles"])
+        )
+        if conflicting:
+            return Result(
+                ResultType.FAILED,
+                f"Machines with both compute and network roles: "
+                f"{', '.join(conflicting)}.\n"
+                f"{_compute_network_roles_conflict_error()}",
+            )
         clusterd_nodes = self.client.cluster.list_nodes()
         nodes_to_update = []
         for node in clusterd_nodes:
