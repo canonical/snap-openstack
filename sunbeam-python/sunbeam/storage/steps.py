@@ -485,8 +485,9 @@ def prompt_backend_config(
     try:
         backend_instance.config_type().model_validate(variables, by_name=True)
     except pydantic.ValidationError as e:
-        LOG.error("Invalid configuration: %r", e)
-        raise BackendValidationException(_format_validation_error(e)) from e
+        formatted = _format_validation_error(e)
+        LOG.error("Invalid configuration: %s", formatted)
+        raise BackendValidationException(formatted) from e
 
     write_answers(client, config_key, variables)
     return variables
