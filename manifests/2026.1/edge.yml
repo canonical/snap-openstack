@@ -152,6 +152,11 @@ features:
         charms:
           manual-tls-certificates:
             channel: 1/stable
+  vault:
+    software:
+      charms:
+        vault-k8s:
+          channel: 2.0/candidate
   validation:
     software:
       charms:

@@ -38,7 +38,6 @@ from sunbeam.versions import VAULT_CHANNEL
 LOG = logging.getLogger(__name__)
 
 CHARM_NAME = "vault-k8s"
-CHARM_BASE = "ubuntu@24.04"
 VAULT_UPGRADE_TIMEOUT = 600
 
 
@@ -105,7 +104,6 @@ class VaultCharmUpgradeStep(BaseStep, JujuStepHelper):
             OPENSTACK_MODEL,
             channel=channel,
             revision=revision,
-            base=CHARM_BASE,
             trust=True,
         )
 
