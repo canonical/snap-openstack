@@ -4,7 +4,7 @@
 variable "charm_role_distributor_channel" {
   description = "Operator channel for role-distributor deployment"
   type        = string
-  default     = "latest/stable"
+  default     = "latest/edge"
 }
 
 variable "charm_role_distributor_revision" {
