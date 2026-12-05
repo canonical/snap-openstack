@@ -64,6 +64,44 @@ class TestConfigureMicrocephOSDStep:
 
         assert result.result_type == ResultType.COMPLETED
 
+    def test_is_skip_no_disk_fail(self, cclient, jhelper, step_context):
+        step = ConfigureMicrocephOSDStep(cclient, "test-0", jhelper, "test-model")
+        step.disks = ""
+        step.osd_disks = []
+        step.unpartitioned_disks = []
+        result = step.is_skip(step_context)
+
+        expected_message = (
+            "No unpartitioned disks are available for Microceph OSDs."
+            "Set `microceph_config.<node>.osd_devices` in the deployment "
+            "manifest."
+        )
+        assert result.result_type == ResultType.FAILED
+        assert result.message == expected_message
+
+    def test_is_skip_no_disk_selected_fail(self, cclient, jhelper, step_context):
+        step = ConfigureMicrocephOSDStep(cclient, "test-0", jhelper, "test-model")
+        step.disks = ""
+        step.osd_disks = []
+        step.unpartitioned_disks = ["/dev/sdb", "/dev/sdc"]
+        result = step.is_skip(step_context)
+
+        expected_message = (
+            "No OSD devices selected; available disks: /dev/sdb,/dev/sdc; "
+            "Set `microceph_config.<node>.osd_devices` in the deployment "
+            "manifest."
+        )
+        assert result.result_type == ResultType.FAILED
+        assert result.message == expected_message
+
+    def test_is_skip_already_has_disks_skip(self, cclient, jhelper, step_context):
+        step = ConfigureMicrocephOSDStep(cclient, "test-0", jhelper, "test-model")
+        step.disks = ""
+        step.osd_disks = ["/dev/sdb"]
+        result = step.is_skip(step_context)
+
+        assert result.result_type == ResultType.SKIPPED
+
     def test_run(self, cclient, jhelper, step_context):
         step = ConfigureMicrocephOSDStep(cclient, "test-0", jhelper, "test-model")
         step.disks = "/dev/sdb,/dev/sdc"
