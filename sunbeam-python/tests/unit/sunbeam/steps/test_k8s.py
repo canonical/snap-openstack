@@ -28,6 +28,7 @@ from sunbeam.core.juju import (
     MachineNotFoundException,
 )
 from sunbeam.core.k8s import K8SError
+from sunbeam.core.manifest import CoreConfig
 from sunbeam.errors import SunbeamException
 from sunbeam.steps.k8s import (
     CREDENTIAL_SUFFIX,
@@ -1227,6 +1228,22 @@ class TestDeployK8SApplicationStep:
 
     def test_get_k8s_config_tfvars_does_not_manage_cluster_annotations(self, step):
         assert "cluster-annotations" not in step._get_k8s_config_tfvars()
+
+    def test_shared_endpoint_pool_preseeds_loadbalancer(self, step, basic_client):
+        addresses = "192.0.2.25-192.0.2.40"
+        step.manifest.core.config = CoreConfig.model_validate(
+            {
+                "endpoints": {"pools": {"shared": {"addresses": addresses}}},
+            }
+        )
+
+        step.prompt()
+
+        key, stored = basic_client.cluster.update_config.call_args.args
+        assert key == "TerraformVarsK8SAddons"
+        assert json.loads(stored) == {"k8s-addons": {"loadbalancer": addresses}}
+        basic_client.cluster.get_config.return_value = stored
+        assert step._get_k8s_config_tfvars()["load-balancer-cidrs"] == addresses
 
     def test_get_k8s_config_tfvars_sets_default_toleration_seconds(self, step):
         config = step._get_k8s_config_tfvars()

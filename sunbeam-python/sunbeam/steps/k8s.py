@@ -116,9 +116,9 @@ def validate_cidrs(ip_ranges: str, separator: str = ","):
         ipaddress.ip_network(ip_cidr)
 
 
-def k8s_addons_questions():
+def shared_endpoint_pool_questions():
     return {
-        "loadbalancer": PromptQuestion(
+        "addresses": PromptQuestion(
             "OpenStack APIs IP ranges",
             default_value="172.16.1.201-172.16.1.240",
             validation_function=validate_cidr_or_ip_ranges,
@@ -209,23 +209,21 @@ class DeployK8SApplicationStep(DeployMachineApplicationStep):
         available and should provide a reasonable default where possible.
         """
         self.variables = load_answers(self.client, self._ADDONS_CONFIG)
-        self.variables.setdefault("k8s-addons", {})
+        # Older revisions read this stored answer during refresh and revert.
+        stored_answers = self.variables.setdefault("k8s-addons", {})
+        endpoints = self.manifest.core.config.endpoints
+        pools = endpoints.pools if endpoints else None
+        shared = pools.shared if pools else None
 
-        preseed = {}
-        if k8s_addons := self.manifest.core.config.k8s_addons:
-            preseed = k8s_addons.model_dump(by_alias=True)
-
-        k8s_addons_bank = QuestionBank(
-            questions=k8s_addons_questions(),
+        pool_bank = QuestionBank(
+            questions=shared_endpoint_pool_questions(),
             console=console,  # type: ignore
-            preseed=preseed,
-            previous_answers=self.variables.get("k8s-addons", {}),
+            preseed=shared.model_dump(exclude_none=True) if shared else {},
+            previous_answers={"addresses": stored_answers.get("loadbalancer")},
             accept_defaults=self.accept_defaults,
             show_hint=show_hint,
         )
-        self.variables["k8s-addons"]["loadbalancer"] = (
-            k8s_addons_bank.loadbalancer.ask()
-        )
+        stored_answers["loadbalancer"] = pool_bank.addresses.ask()
         write_answers(self.client, self._ADDONS_CONFIG, self.variables)
 
     def has_prompts(self) -> bool:

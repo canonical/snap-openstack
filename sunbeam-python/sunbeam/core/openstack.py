@@ -31,6 +31,7 @@ def generate_endpoint_preseed_questions(
     endpoint_questions_func: typing.Callable[[str], dict],
     console: Console,
     variables: dict,
+    shared_pool_bank: QuestionBank | None = None,
 ) -> list[str]:
     """Generate preseed questions for endpoint configuration.
 
@@ -38,6 +39,7 @@ def generate_endpoint_preseed_questions(
         endpoint_questions_func: Function that takes endpoint type and returns questions
         console: Rich console for output
         variables: Previous answers/variables
+        shared_pool_bank: Questions for the Manual deployment's shared address pool
 
     Returns:
         List of preseed content lines
@@ -45,21 +47,31 @@ def generate_endpoint_preseed_questions(
     preseed_content = ["    endpoints:"]
 
     for endpoint in INGRESS_ENDPOINT_TYPES:
-        questions = endpoint_questions_func(endpoint)
+        endpoint_key = get_ingress_endpoint_key(endpoint)
+        answers = variables.get(endpoint_key) or {}
         questions = {
-            k: v for k, v in questions.items() if not k.startswith("configure")
+            "address" if name == "ip" else name: question
+            for name, question in endpoint_questions_func(endpoint).items()
+            if not name.startswith("configure")
         }
         endpoint_bank = QuestionBank(
             questions=questions,
             console=console,
-            previous_answers=variables.get(get_ingress_endpoint_key(endpoint), {}),
+            previous_answers={**answers, "address": answers.get("ip")},
         )
         preseed_content.extend(
             show_questions(
                 endpoint_bank,
-                section=get_ingress_endpoint_key(endpoint),
+                section=endpoint_key,
                 section_description=f"{endpoint.title()} Endpoint",
                 initial_indent=6,
+            )
+        )
+
+    if shared_pool_bank is not None:
+        preseed_content.extend(
+            show_questions(
+                shared_pool_bank, section="pools", subsection="shared", initial_indent=6
             )
         )
 
