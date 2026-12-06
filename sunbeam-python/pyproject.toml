@@ -41,7 +41,7 @@ dependencies = [
     "pwgen",
     "pydantic",                                                                                                  # For Manifest dataclasses
     "pyroute2",
-    "python-libmaas",
+    "python-libmaas @ git+https://github.com/canonical/python-libmaas@e689368e24f83efde349dbceb2d9bc987dd66918",
     "pyyaml>=6.0",
     "requests",
     "requests-unixsocket",                                                                                       # Used for communication with snapd socket
