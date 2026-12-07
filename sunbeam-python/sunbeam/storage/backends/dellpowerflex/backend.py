@@ -126,7 +126,7 @@ class PowerFlexConfig(StorageBackendConfig):
             "powerflex_rest_server_port, driver_ssl_cert_verify, and "
             "driver_ssl_cert_path"
         ),
-        SecretDictField(field="replication-device"),
+        SecretDictField(field="replication-details"),
     ] = None
 
     # SSL and security
