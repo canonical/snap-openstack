@@ -229,7 +229,7 @@ class CoreConfig(ManifestModel):
     class _Addons(ManifestModel):
         metallb: str | None = None
 
-    class _K8sAddons(ManifestModel):
+    class _LegacyK8sAddons(ManifestModel):
         loadbalancer: str | None = None
 
     class _User(ManifestModel):
@@ -304,13 +304,40 @@ class CoreConfig(ManifestModel):
     class _Endpoints(ManifestModel):
         class _Endpoint(ManifestModel):
             hostname: str | None = None
-            ip: pydantic.IPvAnyAddress | None = None
+            ip: pydantic.IPvAnyAddress | None = Field(default=None, alias="address")
+            legacy_ip: pydantic.IPvAnyAddress | None = Field(
+                default=None, validation_alias="ip", exclude=True
+            )
+
+            @pydantic.model_validator(mode="after")
+            def _normalize_legacy_ip(self) -> typing.Self:
+                if "legacy_ip" not in self.model_fields_set:
+                    return self
+                if self.ip is not None and self.legacy_ip not in (None, self.ip):
+                    raise ValueError(
+                        "conflicting ingress endpoint values for ip and address"
+                    )
+                if self.ip is None:
+                    self.ip = self.legacy_ip
+                self.legacy_ip = None
+                self.model_fields_set.discard("legacy_ip")
+                LOG.warning(
+                    "Ingress endpoint field 'ip' is deprecated. Use 'address' instead."
+                )
+                return self
+
+        class _Pools(ManifestModel):
+            class _Shared(ManifestModel):
+                addresses: str | None = None
+
+            shared: _Shared | None = None
 
         ingress_internal: _Endpoint | None = pydantic.Field(
             None, alias="ingress-internal"
         )
         ingress_public: _Endpoint | None = pydantic.Field(None, alias="ingress-public")
         ingress_rgw: _Endpoint | None = pydantic.Field(None, alias="ingress-rgw")
+        pools: _Pools | None = None
 
     class _DPDK(ManifestModel):
         enabled: bool = False
@@ -330,8 +357,10 @@ class CoreConfig(ManifestModel):
     database: str | None = None
     region: str | None = None
     addons: _Addons | None = None
+    legacy_k8s_addons: _LegacyK8sAddons | None = Field(
+        default=None, validation_alias="k8s-addons", exclude=True
+    )
     identity: _Identity | None = None
-    k8s_addons: _K8sAddons | None = pydantic.Field(default=None, alias="k8s-addons")
     endpoints: _Endpoints | None = None
     user: _User | None = None
     external_network: _ExternalNetwork | None = pydantic.Field(
@@ -350,6 +379,38 @@ class CoreConfig(ManifestModel):
     pci: _PCI | None = None
     horizon: _HorizonConfig | None = None
     dpdk: _DPDK | None = None
+
+    @pydantic.model_validator(mode="after")
+    def _normalize_legacy_endpoint_pool(self) -> typing.Self:
+        if "legacy_k8s_addons" not in self.model_fields_set:
+            return self
+        if (
+            self.legacy_k8s_addons
+            and (addresses := self.legacy_k8s_addons.loadbalancer) is not None
+        ):
+            endpoints = (
+                self.endpoints.model_copy(deep=True)
+                if self.endpoints is not None
+                else self._Endpoints.model_validate({})
+            )
+            pools = endpoints.pools or self._Endpoints._Pools()
+            shared = pools.shared or self._Endpoints._Pools._Shared()
+            if shared.addresses not in (None, addresses):
+                raise ValueError(
+                    "conflicting address pools in k8s-addons.loadbalancer and "
+                    "endpoints.pools.shared.addresses"
+                )
+            shared.addresses = addresses
+            pools.shared = shared
+            endpoints.pools = pools
+            self.endpoints = endpoints
+        self.legacy_k8s_addons = None
+        self.model_fields_set.discard("legacy_k8s_addons")
+        LOG.warning(
+            "k8s-addons.loadbalancer is deprecated. "
+            "Use endpoints.pools.shared.addresses instead."
+        )
+        return self
 
 
 class CoreManifest(ManifestModel):

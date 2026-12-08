@@ -34,6 +34,7 @@ from sunbeam.steps.openstack import (
     OPENSTACK_MODEL_CONFIG_KEY,
     RABBITMQ_STORAGE_KEY,
     DeployControlPlaneStep,
+    EndpointsConfigurationStep,
     OpenStackPatchLoadBalancerServicesIPPoolStep,
     OpenStackPatchLoadBalancerServicesIPStep,
     ReapplyOpenStackTerraformPlanStep,
@@ -52,6 +53,43 @@ from sunbeam.steps.openstack import (
 
 TOPOLOGY = "single"
 MODEL = "test-model"
+
+
+@pytest.mark.parametrize("address_field", [None, "address", "ip"])
+def test_shared_pool_preserves_ingress_configuration(
+    basic_client, mocker, address_field
+):
+    endpoints = {"pools": {"shared": {"addresses": "172.16.1.201-172.16.1.240"}}}
+    if address_field:
+        endpoints["ingress-public"] = {
+            "hostname": "openstack.example.net",
+            address_field: "172.16.1.203",
+        }
+    manifest = Manifest.model_validate({"core": {"config": {"endpoints": endpoints}}})
+    basic_client.cluster.get_config.return_value = "{}"
+    step = EndpointsConfigurationStep(basic_client, manifest, accept_defaults=True)
+    mocker.patch.object(step, "_validate_endpoint", return_value=True)
+
+    step.prompt()
+
+    assert step.variables["configure"] is bool(address_field)
+    if address_field:
+        assert step.variables["ingress-public"]["hostname"] == "openstack.example.net"
+        assert step.variables["ingress-public"]["ip"] == "172.16.1.203"
+
+
+@pytest.mark.parametrize(
+    "pools", [{}, {"pools": {"shared": {"addresses": "192.0.2.0/28"}}}]
+)
+def test_empty_ingress_fields_do_not_configure_overrides(basic_client, pools):
+    endpoints = {"ingress-public": {"hostname": None, "address": None}, **pools}
+    manifest = Manifest.model_validate({"core": {"config": {"endpoints": endpoints}}})
+    basic_client.cluster.get_config.return_value = "{}"
+    step = EndpointsConfigurationStep(basic_client, manifest, accept_defaults=True)
+
+    step.prompt()
+
+    assert step.variables == {"configure": False}
 
 
 # Additional fixtures specific to openstack tests
