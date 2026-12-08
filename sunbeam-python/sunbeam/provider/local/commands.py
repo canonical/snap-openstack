@@ -159,6 +159,7 @@ from sunbeam.steps.k8s import (
     EnsureDefaultL2AdvertisementMutedStep,
     EnsureK8SUnitsTaggedStep,
     EnsureL2AdvertisementByHostStep,
+    EnsurePinnedEndpointIPPoolsStep,
     MigrateK8SKubeconfigStep,
     PatchServiceExternalTrafficStep,
     RemoveK8SUnitsStep,
@@ -901,6 +902,14 @@ def bootstrap(  # noqa: C901
                 client,
                 manifest,
                 accept_defaults=accept_defaults,
+            )
+        )
+        plan1.append(
+            EnsurePinnedEndpointIPPoolsStep(
+                deployment,
+                client,
+                jhelper,
+                deployment.openstack_machines_model,
             )
         )
         plan1.append(

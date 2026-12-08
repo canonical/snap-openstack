@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import typing
 from dataclasses import dataclass
@@ -734,6 +735,53 @@ def validate_ip_range(ip_range: str):
     ips = parse_ip_range_or_cidr(ip_range, separator="-")
     if not isinstance(ips, tuple):
         raise ValueError("Invalid IP range, must be in the form of 'ip-ip'")
+
+
+def split_ip_ranges(ip_ranges: str) -> list[str]:
+    """Split a comma and/or whitespace separated list of IP ranges or CIDRs."""
+    return [ip_range for ip_range in re.split(r"[\s,]+", ip_ranges) if ip_range]
+
+
+def _ip_range_bounds(ip_range: str) -> tuple[AnyAddress, AnyAddress]:
+    parsed = parse_ip_range_or_cidr(ip_range.strip())
+    if isinstance(parsed, tuple):
+        return parsed
+    return parsed.network_address, parsed.broadcast_address
+
+
+def ip_in_ranges(ip: AnyAddress, ip_ranges: Sequence[str]) -> bool:
+    """Return whether ``ip`` belongs to one of the ranges or CIDRs."""
+    for start, end in map(_ip_range_bounds, ip_ranges):
+        if start.version == ip.version and start <= ip <= end:  # type: ignore[operator]
+            return True
+    return False
+
+
+def exclude_ips_from_ranges(
+    ip_ranges: Sequence[str], ips: typing.Iterable[AnyAddress]
+) -> list[str]:
+    """Remove ``ips`` from a list of IP ranges or CIDRs.
+
+    Ranges holding none of the IPs are returned unchanged, the others are
+    split around them into 'ip-ip' ranges.
+    """
+    ips = set(ips)
+    result: list[str] = []
+    for ip_range in ip_ranges:
+        start, end = _ip_range_bounds(ip_range)
+        excluded = sorted(ip for ip in ips if ip_in_ranges(ip, [ip_range]))
+        if not excluded:
+            result.append(ip_range)
+            continue
+        for ip in excluded:
+            if start < ip:  # type: ignore[operator]
+                result.append(f"{start}-{ip - 1}")
+            if ip == end:
+                break
+            start = ip + 1
+        else:
+            result.append(f"{start}-{end}")
+    return result
 
 
 def convert_retry_failure_as_result(retry_state: RetryCallState) -> Result:

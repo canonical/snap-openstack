@@ -43,6 +43,11 @@ METALLB_IP_ANNOTATION = "metallb.io/loadBalancerIPs"
 METALLB_ADDRESS_POOL_ANNOTATION = "metallb.io/address-pool"
 METALLB_ALLOCATED_POOL_ANNOTATION = "metallb.io/ip-allocated-from-pool"
 METALLB_INTERNAL_POOL_NAME = "metallb-loadbalancer-ck-loadbalancer"
+# IPs explicitly configured for ingress endpoints are moved out of their
+# source pool into a companion pool that is never used for automatic
+# allocation, so no other service can take them.
+PINNED_POOL_SUFFIX = "-pinned"
+PINNED_POOL_SOURCE_LABEL = "sunbeam/pinned-from-pool"
 
 CREDENTIAL_SUFFIX = "-creds"
 K8S_CLOUD_SUFFIX = "-k8s"
@@ -154,6 +159,11 @@ class K8SHelper:
     def get_internal_pool_name(cls) -> str:
         """Return internal pool name."""
         return METALLB_INTERNAL_POOL_NAME
+
+    @classmethod
+    def get_pinned_pool_name(cls, pool: str) -> str:
+        """Return the name of the pool holding the pinned IPs of ``pool``."""
+        return f"{pool}{PINNED_POOL_SUFFIX}"
 
     @classmethod
     def get_provider_resource(

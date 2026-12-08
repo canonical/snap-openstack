@@ -2144,6 +2144,12 @@ class FakeIPPool:
 
 
 class TestMaasCreateLoadBalancerIPPoolsStep:
+    @pytest.fixture(autouse=True)
+    def no_pinned_endpoint_ips(self, mocker):
+        return mocker.patch(
+            "sunbeam.core.steps.get_pinned_endpoint_ips", return_value={}
+        )
+
     @pytest.fixture
     def read_config(self, mocker):
         kubeconfig = {

@@ -2550,6 +2550,31 @@ class MaasCreateLoadBalancerIPPoolsStep(CreateLoadBalancerIPPoolsStep):
         return ippools
 
 
+class MaasEnsurePinnedEndpointIPPoolsStep(k8s.EnsurePinnedEndpointIPPoolsStep):
+    """Reserve the IPs pinned to ingress endpoints on MAAS deployments."""
+
+    deployment: maas_deployment.MaasDeployment
+
+    def __init__(
+        self,
+        deployment: maas_deployment.MaasDeployment,
+        client: Client,
+        maas_client: maas_client.MaasClient,
+        jhelper: JujuHelper,
+        model: str,
+    ):
+        super().__init__(deployment, client, jhelper, model)
+        self.maas_client = maas_client
+
+    def k8s_loadbalancer_range(self) -> str | None:
+        """Return the internal API range, given to the k8s charm."""
+        return get_space_api_range(
+            self.maas_client,
+            self.deployment.get_space(Networks.INTERNAL),
+            self.deployment.internal_api_label,
+        )
+
+
 class MaasConfigSRIOVStep(BaseStep):
     """Prompt user for SR-IOV configuration."""
 
