@@ -125,21 +125,116 @@ class TestDeployment:
     def test_parse_manifest_rejects_alias_only_field_name(self, deployment: Deployment):
         with pytest.raises(pydantic.ValidationError) as exc_info:
             deployment.parse_manifest(
-                {"core": {"config": {"k8s_addons": {"loadbalancer": "metallb"}}}}
+                {"core": {"config": {"endpoints": {"ingress_public": {}}}}}
             )
         assert exc_info.value.errors()[0]["loc"] == (
             "core",
             "config",
-            "k8s_addons",
+            "endpoints",
+            "ingress_public",
         )
         assert exc_info.value.errors()[0]["type"] == "extra_forbidden"
 
-    def test_parse_manifest_accepts_alias_field_name(self, deployment: Deployment):
-        manifest = deployment.parse_manifest(
-            {"core": {"config": {"k8s-addons": {"loadbalancer": "metallb"}}}}
+    @pytest.mark.parametrize("spelling", ["canonical", "legacy", "both"])
+    def test_parse_manifest_shared_endpoint_pool(
+        self, deployment: Deployment, spelling: str, caplog
+    ):
+        addresses = "172.16.1.201-172.16.1.240"
+        endpoints = {"ingress-public": {"address": "172.16.1.201"}}
+        config = {"endpoints": endpoints}
+        if spelling != "canonical":
+            config["k8s-addons"] = {"loadbalancer": addresses}
+        if spelling != "legacy":
+            endpoints["pools"] = {"shared": {"addresses": addresses}}
+
+        manifest = deployment.parse_manifest({"core": {"config": config}})
+
+        output = manifest.core.config.model_dump(by_alias=True, exclude_none=True)
+        assert output["endpoints"]["pools"]["shared"]["addresses"] == addresses
+        assert str(output["endpoints"]["ingress-public"]["address"]) == "172.16.1.201"
+        assert "k8s-addons" not in output
+        assert ("k8s-addons.loadbalancer is deprecated" in caplog.text) == (
+            spelling != "canonical"
         )
-        assert manifest.core.config.k8s_addons is not None
-        assert manifest.core.config.k8s_addons.loadbalancer == "metallb"
+
+    def test_parse_manifest_rejects_conflicting_shared_endpoint_pools(
+        self, deployment: Deployment
+    ):
+        config = {
+            "endpoints": {"pools": {"shared": {"addresses": "172.16.1.200/29"}}},
+            "k8s-addons": {"loadbalancer": "172.16.1.201-172.16.1.240"},
+        }
+
+        with pytest.raises(pydantic.ValidationError, match="conflicting address pools"):
+            deployment.parse_manifest({"core": {"config": config}})
+
+    @pytest.mark.parametrize(
+        "endpoint", ["ingress-internal", "ingress-public", "ingress-rgw"]
+    )
+    @pytest.mark.parametrize("legacy_only", [True, False])
+    def test_parse_manifest_legacy_ingress_address(
+        self, deployment: Deployment, endpoint: str, legacy_only: bool, caplog
+    ):
+        address = "2001:db8::10"
+        ingress = {"ip": address}
+        if not legacy_only:
+            ingress["address"] = address
+
+        manifest = deployment.parse_manifest(
+            {"core": {"config": {"endpoints": {endpoint: ingress}}}}
+        )
+
+        output = manifest.core.config.model_dump(
+            mode="json", by_alias=True, exclude_none=True
+        )
+        assert output["endpoints"][endpoint] == {"address": address}
+        assert "Ingress endpoint field 'ip' is deprecated" in caplog.text
+
+    def test_parse_manifest_rejects_conflicting_ingress_addresses(
+        self, deployment: Deployment
+    ):
+        ingress = {"ip": "192.0.2.10", "address": "192.0.2.20"}
+        with pytest.raises(pydantic.ValidationError, match="conflicting ingress"):
+            deployment.parse_manifest(
+                {"core": {"config": {"endpoints": {"ingress-public": ingress}}}}
+            )
+
+    @pytest.mark.parametrize(
+        ("ip", "address"),
+        [
+            ("2001:0db8::10", "2001:db8::10"),
+            (None, "2001:db8::10"),
+            ("2001:db8::10", None),
+        ],
+    )
+    def test_parse_manifest_merges_compatible_ingress_addresses(
+        self, deployment: Deployment, ip, address
+    ):
+        ingress = {"ip": ip, "address": address}
+        config = {"endpoints": {"ingress-public": ingress}}
+        manifest = deployment.parse_manifest({"core": {"config": config}})
+
+        assert str(manifest.core.config.endpoints.ingress_public.ip) == "2001:db8::10"
+
+    @pytest.mark.parametrize(
+        ("legacy", "endpoints", "path"),
+        [
+            ({"loadbalancer": []}, {}, ("k8s-addons", "loadbalancer")),
+            (
+                {"loadbalancer": "192.0.2.0/28"},
+                {"ingress-public": {"address": "invalid"}},
+                ("endpoints", "ingress-public", "address"),
+            ),
+        ],
+    )
+    def test_parse_manifest_reports_nested_errors_with_legacy_pool(
+        self, deployment: Deployment, legacy, endpoints, path
+    ):
+        config = {"k8s-addons": legacy, "endpoints": endpoints}
+        with pytest.raises(pydantic.ValidationError) as exc_info:
+            deployment.parse_manifest({"core": {"config": config}})
+
+        assert exc_info.value.errors()[0]["loc"] == ("core", "config", *path)
 
     def test_parse_manifest_preserves_invalid_value_errors(
         self, deployment: Deployment

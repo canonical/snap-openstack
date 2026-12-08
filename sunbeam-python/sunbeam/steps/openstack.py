@@ -1391,8 +1391,14 @@ class EndpointsConfigurationStep(BaseStep):
         self.variables = load_answers(self.client, ENDPOINTS_CONFIG_KEY)
 
         preseed = {}
-        if self.manifest and self.manifest.core.config.endpoints:
-            preseed = self.manifest.core.config.endpoints.model_dump()
+        if self.manifest and (endpoints := self.manifest.core.config.endpoints):
+            preseed = {
+                name: values
+                for name, values in endpoints.model_dump(
+                    exclude={"pools"}, exclude_none=True
+                ).items()
+                if values
+            }
 
         manifest_configured = False
 
