@@ -2574,6 +2574,12 @@ class MaasEnsurePinnedEndpointIPPoolsStep(k8s.EnsurePinnedEndpointIPPoolsStep):
             self.deployment.internal_api_label,
         )
 
+    def extra_pool_ranges(self) -> dict[str, list[str]]:
+        """Return the configured ranges of the public and storage pools."""
+        return MaasCreateLoadBalancerIPPoolsStep(
+            self.deployment, self.client, self.maas_client
+        ).ippools()
+
 
 class MaasConfigSRIOVStep(BaseStep):
     """Prompt user for SR-IOV configuration."""

@@ -237,7 +237,7 @@ class TestEnsurePinnedEndpointIPPoolsStep:
 
     @pytest.fixture
     def make_step(self, mocker, kube, jhelper, step_context):
-        def _make(pinned):
+        def _make(pinned, extra_pool_ranges=None):
             mocker.patch("sunbeam.steps.k8s.get_kube_client", return_value=kube)
             mocker.patch(
                 "sunbeam.steps.k8s.get_pinned_endpoint_ips", return_value=pinned
@@ -249,6 +249,7 @@ class TestEnsurePinnedEndpointIPPoolsStep:
             )
             step._POOL_UPDATE_INTERVAL = 0
             step.k8s_loadbalancer_range = Mock(return_value=self.LB_RANGE)
+            step.extra_pool_ranges = Mock(return_value=extra_pool_ranges or {})
             step.is_skip(step_context)
             return step
 
@@ -307,5 +308,99 @@ class TestEnsurePinnedEndpointIPPoolsStep:
 
         # the pinned pool is dropped before the source pool grows back
         assert kube.calls[:2] == ["delete internal-pinned", "set-config"]
-        assert kube.pools["internal"].spec["addresses"] == [self.LB_RANGE]
+        # the IP is appended as its own entry, not coalesced back into a
+        # contiguous range; harmless for MetalLB
+        assert kube.pools["internal"].spec["addresses"] == [
+            "10.0.0.11-10.0.0.20",
+            "10.0.0.10/32",
+        ]
         assert kube.l2_ads[0].spec["ipAddressPools"] == ["internal"]
+
+    def test_sunbeam_managed_pool(self, make_step, kube, jhelper, step_context):
+        """A MAAS-style extra pool (public/storage) is reconciled too."""
+        kube.pools["public"] = _pool("public", ["10.1.0.10-10.1.0.20"])
+        kube.l2_ads.append(_l2_ad("public-node1", ["public"]))
+        step = make_step(
+            {"public": ip("10.1.0.12")},
+            extra_pool_ranges={"public": ["10.1.0.10-10.1.0.20"]},
+        )
+
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+
+        jhelper.set_app_config.assert_not_called()
+        assert kube.pools["public"].spec["addresses"] == [
+            "10.1.0.10-10.1.0.11",
+            "10.1.0.13-10.1.0.20",
+        ]
+        assert kube.pools["public-pinned"].spec["addresses"] == ["10.1.0.12/32"]
+        assert kube.l2_ads[1].spec["ipAddressPools"] == ["public", "public-pinned"]
+
+    def test_unrelated_pool_pin_does_not_touch_other_pools(
+        self, make_step, kube, jhelper, step_context
+    ):
+        """Pinning in one pool must not rewrite an unrelated pool's live state.
+
+        Regression test: even if the k8s pool's live range has drifted from
+        its classification range (e.g. widened out of band), a pin that
+        belongs to a different (e.g. public) pool must not trigger any
+        write to the k8s pool.
+        """
+        kube.pools["internal"].spec["addresses"] = ["10.0.0.10-10.0.0.40"]
+        jhelper.get_app_config.side_effect = lambda app, model: {
+            "load-balancer-cidrs": "10.0.0.10-10.0.0.40"
+        }
+        kube.pools["public"] = _pool("public", ["10.1.0.10-10.1.0.20"])
+        kube.l2_ads.append(_l2_ad("public-node1", ["public"]))
+
+        step = make_step(
+            {"public": ip("10.1.0.12")},
+            extra_pool_ranges={"public": ["10.1.0.10-10.1.0.20"]},
+        )
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+
+        # the k8s pool's live (drifted) range is untouched
+        jhelper.set_app_config.assert_not_called()
+        assert kube.pools["internal"].spec["addresses"] == ["10.0.0.10-10.0.0.40"]
+        # only the public pool and its companion were touched
+        assert kube.pools["public"].spec["addresses"] == [
+            "10.1.0.10-10.1.0.11",
+            "10.1.0.13-10.1.0.20",
+        ]
+
+    def test_resumes_after_partial_failure(
+        self, make_step, kube, jhelper, step_context
+    ):
+        """Resuming after a crash between writes completes the handoff."""
+        # Simulate the first run's source-pool write having already
+        # succeeded, leaving the IP in neither pool.
+        kube.pools["internal"].spec["addresses"] = ["10.0.0.11-10.0.0.20"]
+        jhelper.get_app_config.side_effect = lambda app, model: {
+            "load-balancer-cidrs": "10.0.0.11-10.0.0.20"
+        }
+        step = make_step({"internal": ip("10.0.0.10")})
+
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+
+        assert kube.pools["internal-pinned"].spec["addresses"] == ["10.0.0.10/32"]
+        assert kube.l2_ads[0].spec["ipAddressPools"] == ["internal", "internal-pinned"]
+        # the source pool did not need a (redundant) write this time
+        jhelper.set_app_config.assert_not_called()
+
+    def test_steady_state_touches_nothing(self, make_step, kube, jhelper, step_context):
+        """No pins changed: no write to any pool, Juju config or L2 ad."""
+        kube.pools["internal"].spec["addresses"] = ["10.0.0.11-10.0.0.20"]
+        kube.pools["internal-pinned"] = _pool(
+            "internal-pinned",
+            ["10.0.0.10/32"],
+            labels={**MANAGED, PINNED_POOL_SOURCE_LABEL: "internal"},
+        )
+        kube.l2_ads[0].spec["ipAddressPools"] = ["internal", "internal-pinned"]
+        jhelper.get_app_config.side_effect = lambda app, model: {
+            "load-balancer-cidrs": "10.0.0.11-10.0.0.20"
+        }
+        step = make_step({"internal": ip("10.0.0.10")})
+
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+
+        jhelper.set_app_config.assert_not_called()
+        assert kube.calls == []

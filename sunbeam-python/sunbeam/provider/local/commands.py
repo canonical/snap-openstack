@@ -309,6 +309,12 @@ def get_k8s_plans(
             StoreK8SKubeConfigStep(
                 deployment, client, jhelper, deployment.openstack_machines_model
             ),
+            EnsurePinnedEndpointIPPoolsStep(
+                deployment,
+                client,
+                jhelper,
+                deployment.openstack_machines_model,
+            ),
             EnsureK8SUnitsTaggedStep(
                 deployment,
                 client,
@@ -1583,6 +1589,14 @@ def join(  # noqa: C901
                 deployment.openstack_machines_model,
                 accept_defaults=True,
                 refresh=True,
+            )
+        )
+        plan4.append(
+            EnsurePinnedEndpointIPPoolsStep(
+                deployment,
+                client,
+                jhelper,
+                deployment.openstack_machines_model,
             )
         )
         plan4.append(

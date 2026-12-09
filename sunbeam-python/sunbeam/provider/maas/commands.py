@@ -791,6 +791,15 @@ def deploy(
     )
     plan2.append(MaasCreateLoadBalancerIPPoolsStep(deployment, client, maas_client))
     plan2.append(
+        MaasEnsurePinnedEndpointIPPoolsStep(
+            deployment,
+            client,
+            maas_client,
+            jhelper,
+            deployment.openstack_machines_model,
+        )
+    )
+    plan2.append(
         EnsureCiliumDeviceByHostStep(
             deployment,
             client,

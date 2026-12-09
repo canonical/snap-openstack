@@ -621,6 +621,7 @@ class LatestInChannelCoordinator(UpgradeCoordinator):
             from sunbeam.provider.maas.client import MaasClient  # noqa: PLC0415
             from sunbeam.provider.maas.steps import (  # noqa: PLC0415
                 MaasCreateLoadBalancerIPPoolsStep,
+                MaasEnsurePinnedEndpointIPPoolsStep,
             )
 
             maas_client = MaasClient.from_deployment(self.deployment)
@@ -630,6 +631,13 @@ class LatestInChannelCoordinator(UpgradeCoordinator):
                         self.deployment,  # type: ignore [arg-type]
                         self.client,
                         maas_client,
+                    ),
+                    MaasEnsurePinnedEndpointIPPoolsStep(
+                        self.deployment,  # type: ignore [arg-type]
+                        self.client,
+                        maas_client,
+                        self.jhelper,
+                        self.deployment.openstack_machines_model,
                     ),
                     EnsureCiliumDeviceByHostStep(
                         self.deployment,
