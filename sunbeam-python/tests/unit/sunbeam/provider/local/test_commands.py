@@ -8,7 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from sunbeam.core.common import ResultType, Role
-from sunbeam.provider.local.commands import add, join
+from sunbeam.provider.local.commands import add, join, remove
 from sunbeam.steps.juju import JujuGrantModelAccessStep
 
 
@@ -212,6 +212,27 @@ class TestJoinNodeValidation:
         assert run_plan.call_count == 1
         first_plan = run_plan.call_args_list[0][0][0]
         assert first_plan[0].__class__.__name__ == "ClusterJoinNodeStep"
+
+
+@pytest.mark.parametrize("force_arg", [[], ["--force"]], ids=["normal", "force"])
+def test_remove_requires_ndr_placement_to_be_drained(
+    daemon_group_check, run_preflight, run_plan_cmd, juju_helper_cmd, force_arg
+):
+    deployment = Mock()
+    deployment.get_ovn_manager.return_value.get_machines.return_value = []
+    cluster = deployment.get_client.return_value.cluster
+    cluster.get_config.return_value = (
+        '{"instances": {"node-1": [{"host": "node-1.red.v4"}]}}'
+    )
+
+    result = CliRunner().invoke(remove, [*force_arg, "node-1"], obj=deployment)
+
+    assert result.exit_code == 1
+    assert "Drain dynamic routing placement" in result.output
+    run_plan_cmd.assert_not_called()
+    cluster.unlock_terraform_plan.assert_called_once_with(
+        *cluster.lock_terraform_plan.call_args.args
+    )
 
 
 class TestConfigureSRIOVInfraValidation:
