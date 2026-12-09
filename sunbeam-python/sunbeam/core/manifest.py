@@ -120,21 +120,25 @@ class SoftwareConfig(ManifestModel):
     def validate_terraform_keys(self, default_software_config: "SoftwareConfig"):
         """Validate the terraform keys provided are expected."""
         if self.terraform:
-            tf_keys = set(self.terraform.keys())
             all_tfplans = default_software_config.terraform.keys()
-            if not tf_keys <= all_tfplans:
+            unknown_keys = set(self.terraform.keys()) - all_tfplans
+            if unknown_keys:
                 raise ValueError(
-                    f"Manifest Software Terraform keys should be one of {all_tfplans} "
+                    "Manifest Software Terraform has unknown keys "
+                    f"{sorted(unknown_keys)}, keys should be one of "
+                    f"{sorted(all_tfplans)}"
                 )
 
     def validate_charm_keys(self, default_software_config: "SoftwareConfig"):
         """Validate the charm keys provided are expected."""
         if self.charms:
-            charms_keys = set(self.charms.keys())
             all_charms = default_software_config.charms.keys()
-            if not charms_keys <= all_charms:
+            unknown_keys = set(self.charms.keys()) - all_charms
+            if unknown_keys:
                 raise ValueError(
-                    f"Manifest Software charms keys should be one of {all_charms} "
+                    "Manifest Software charms has unknown keys "
+                    f"{sorted(unknown_keys)}, keys should be one of "
+                    f"{sorted(all_charms)}"
                 )
 
     def validate_against_default(
