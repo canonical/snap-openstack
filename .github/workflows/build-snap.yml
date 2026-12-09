@@ -45,11 +45,11 @@ jobs:
             charm-base: ubuntu@24.04
             k8s-track: "1.36"
             k8s-channel: 1.36/stable
-            juju-cli-channel: 3.6/edge
+            juju-cli-channel: 3.6/candidate
           - os: resolute
             charm-base: ubuntu@26.04
             k8s-track: "1.36"
-            juju-cli-channel: 3.6/edge
+            juju-cli-channel: 3.6/candidate
     runs-on: [self-hosted, large, "${{ matrix.os }}", x64]
     env:
       K8S_TRACK: ${{ matrix.k8s-track }}
@@ -102,7 +102,7 @@ jobs:
           sudo snap connect openstack:dot-local-share-openstack
           if [ -n "$JUJU_CLI_CHANNEL" ]; then
             # Keep the Kubernetes controller agent at the version used by LXD.
-            # The edge snap supplies the CLI fix for Kubernetes bootstrap.
+            # Test the selected CLI channel for Kubernetes bootstrap.
             agent_version=$(juju version | cut -d- -f1)
             export JUJU_BOOTSTRAP_AGENT_VERSION="$agent_version"
             sudo snap refresh juju --channel "$JUJU_CLI_CHANNEL"
