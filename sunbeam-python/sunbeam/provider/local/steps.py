@@ -307,6 +307,7 @@ class LocalSetHypervisorUnitsOptionsStep(
     APP = hypervisor.APPLICATION
     DISPLAY_NAME = "hypervisor"
     ACTION = "set-hypervisor-local-settings"
+    SUPPORTS_CHASSIS_AS_GW = False
 
     def _fetch_nics(self) -> dict:
         return nic_utils.fetch_nics(
