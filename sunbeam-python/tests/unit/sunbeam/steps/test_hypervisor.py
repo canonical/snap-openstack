@@ -51,7 +51,8 @@ def test_deploy_hypervisor_uses_openstack_snap_channel(
         "openstack-machines",
     )
 
-    assert step.extra_tfvars()["snap_channel"] == "2026.1/edge"
+    with patch("sunbeam.steps.hypervisor.get_vault_kv_offer_url", return_value=None):
+        assert step.extra_tfvars()["snap_channel"] == "2026.1/edge"
 
 
 class TestRemoveHypervisorUnitStep:
@@ -664,7 +665,10 @@ class TestReapplyHypervisorTerraformPlanStep:
     ):
         basic_jhelper.get_deployment_charm_base.return_value = "ubuntu@24.04"
 
-        result = reapply_hypervisor_step.run(step_context)
+        with patch(
+            "sunbeam.steps.hypervisor.get_vault_kv_offer_url", return_value=None
+        ):
+            result = reapply_hypervisor_step.run(step_context)
 
         assert result.result_type == ResultType.COMPLETED
         basic_jhelper.get_deployment_charm_base.assert_called_once_with(

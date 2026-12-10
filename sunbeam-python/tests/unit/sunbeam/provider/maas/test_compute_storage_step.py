@@ -6,6 +6,7 @@
 from types import SimpleNamespace
 from unittest import mock
 
+import click
 import openstack
 import pytest
 from keystoneauth1 import exceptions as keystoneauth_exceptions
@@ -34,7 +35,7 @@ def make_config(two_hosts=False):
 
 def make_step(config=None):
     client = mock.MagicMock()
-    client.cluster.get_node_info.return_value = {"machineid": "5"}
+    client.cluster.get_node_info.return_value = {"machineid": 5}
     jhelper = mock.MagicMock()
     jhelper.get_unit_from_machine.return_value = "openstack-hypervisor/0"
     jhelper.run_action.return_value = {
@@ -78,6 +79,9 @@ def test_enrolls_configured_host(no_guests):
     no_guests.get_connection.assert_called_once()
     no_guests.assert_called_once_with(NODE, no_guests.connection)
     client.cluster.get_node_info.assert_called_once_with(NODE)
+    jhelper.get_unit_from_machine.assert_called_once_with(
+        "openstack-hypervisor", "5", "machine-model"
+    )
     jhelper.grant_secret.assert_called_once_with(
         "machine-model", "secret:abc", "vaultlocker-hypervisor"
     )
@@ -99,6 +103,7 @@ def test_enrolls_configured_host(no_guests):
         ActionFailedException("login failed"),
         openstack.exceptions.SDKException("API unavailable"),
         keystoneauth_exceptions.ClientException("auth failed"),
+        click.ClickException("credentials unavailable"),
     ],
 )
 def test_admin_connection_failure_stops_before_enrollment(no_guests, error):
@@ -147,8 +152,8 @@ def test_host_api_failure_does_not_skip_other_host(no_guests, failure_point, err
 def test_action_failure_does_not_skip_other_host(no_guests):
     step, client, jhelper = make_step(make_config(two_hosts=True))
     client.cluster.get_node_info.side_effect = [
-        {"machineid": "5"},
-        {"machineid": "6"},
+        {"machineid": 5},
+        {"machineid": 6},
     ]
     jhelper.get_unit_from_machine.side_effect = [
         "openstack-hypervisor/0",
@@ -171,8 +176,8 @@ def test_action_failure_does_not_skip_other_host(no_guests):
 def test_unready_vaultlocker_does_not_skip_other_host(no_guests):
     step, client, jhelper = make_step(make_config(two_hosts=True))
     client.cluster.get_node_info.side_effect = [
-        {"machineid": "5"},
-        {"machineid": "6"},
+        {"machineid": 5},
+        {"machineid": 6},
     ]
     jhelper._wait.side_effect = [TimeoutError("Vaultlocker not ready"), None]
     jhelper.get_unit_from_machine.return_value = "openstack-hypervisor/1"

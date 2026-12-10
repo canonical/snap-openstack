@@ -1074,6 +1074,7 @@ class LocalConfigureEncryptedStorageStep(BaseStep):
             hypervisor.check_no_guests_on_hypervisor(conn, self.node_name)
         except (
             ValueError,
+            click.ClickException,
             openstack.exceptions.SDKException,
             keystoneauth_exceptions.ClientException,
         ) as e:

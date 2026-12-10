@@ -726,10 +726,8 @@ class DeployVaultlockerStep(ReapplyHypervisorTerraformPlanStep, JujuStepHelper):
                     return False
                 workload = subordinate.workload_status
                 if require_vault_integration:
-                    if (
-                        workload.current != "active"
-                        or workload.message != "Vault integration ready"
-                    ):
+                    # Vaultlocker reports active only once Vault integration is ready.
+                    if workload.current != "active":
                         return False
                 elif workload.current not in {"active", "blocked"}:
                     return False
@@ -787,7 +785,10 @@ class DeployVaultlockerStep(ReapplyHypervisorTerraformPlanStep, JujuStepHelper):
             try:
                 # Use the Juju CLI for remote offers, as observability does.
                 self.integrate(
-                    self.model, f"{VAULTLOCKER_APPLICATION}:vault-kv", vault_offer_url
+                    f"{self.jhelper.controller}:"
+                    f"{self.get_model_name_with_owner(self.model)}",
+                    f"{VAULTLOCKER_APPLICATION}:vault-kv",
+                    vault_offer_url,
                 )
             except subprocess.CalledProcessError as e:
                 return Result(
@@ -810,7 +811,10 @@ class DeployVaultlockerStep(ReapplyHypervisorTerraformPlanStep, JujuStepHelper):
                     )
             except TimeoutError as e:
                 LOG.warning("Timed out waiting for Vaultlocker readiness: %r", e)
-                return Result(ResultType.FAILED, f"Vaultlocker is not ready: {e}")
+                return Result(
+                    ResultType.FAILED,
+                    f"Vaultlocker did not reach active workload status: {e}",
+                )
 
             # Pin only after Vaultlocker receives usable Vault credentials.
             # This happens before enrollment, so later retries keep one offer.

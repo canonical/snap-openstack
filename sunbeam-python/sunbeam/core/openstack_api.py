@@ -28,9 +28,6 @@ def get_admin_connection(
     :raises: openstack.exceptions.SDKException
     """
     admin_auth_info = retrieve_admin_credentials(jhelper, deployment, OPENSTACK_MODEL)
-    options: dict[str, typing.Any] = {}
-    if region_name is not None:
-        options["region_name"] = region_name
     conn = openstack.connect(
         auth_url=admin_auth_info.get("OS_AUTH_URL"),
         username=admin_auth_info.get("OS_USERNAME"),
@@ -39,9 +36,12 @@ def get_admin_connection(
         user_domain_name=admin_auth_info.get("OS_USER_DOMAIN_NAME"),
         project_domain_name=admin_auth_info.get("OS_PROJECT_DOMAIN_NAME"),
         # Pin service lookups to this deployment's region in multi-region clouds.
-        region_name=admin_auth_info.get("OS_REGION_NAME"),
+        region_name=(
+            region_name
+            if region_name is not None
+            else admin_auth_info.get("OS_REGION_NAME")
+        ),
         cacert=admin_auth_info.get("OS_CACERT"),
-        **options,
     )
     return conn
 

@@ -6,6 +6,7 @@
 from types import SimpleNamespace
 from unittest import mock
 
+import click
 import jubilant
 import openstack
 import pytest
@@ -24,7 +25,7 @@ SECRET_NAME = "compute-storage-compute-1-example-com"
 
 def make_step(node_config=None):
     client = mock.MagicMock()
-    client.cluster.get_node_info.return_value = {"machineid": "5"}
+    client.cluster.get_node_info.return_value = {"machineid": 5}
     jhelper = mock.MagicMock()
     jhelper.get_unit_from_machine.return_value = "openstack-hypervisor/1"
     jhelper.run_action.return_value = {"status": "completed", "target": TARGET}
@@ -64,6 +65,9 @@ def test_configured_host_enrolls_without_prompt():
 
     assert step.has_prompts() is False
     assert step.run(mock.MagicMock()).result_type == ResultType.COMPLETED
+    jhelper.get_unit_from_machine.assert_called_once_with(
+        "openstack-hypervisor", "5", "machine-model"
+    )
     jhelper.grant_secret.assert_called_once_with(
         "machine-model", "secret:abc", "vaultlocker-hypervisor"
     )
@@ -139,6 +143,7 @@ def test_guests_prevent_temporary_secret_creation(no_guests):
     [
         ("connection", openstack.exceptions.SDKException("API unavailable")),
         ("connection", keystoneauth_exceptions.ClientException("auth failed")),
+        ("connection", click.ClickException("credentials unavailable")),
         ("guests", openstack.exceptions.SDKException("Nova unavailable")),
         ("hypervisors", keystoneauth_exceptions.ClientException("token expired")),
     ],

@@ -81,6 +81,14 @@ class TestOpenStackAPI:
             == "/home/ubuntu/.config/openstack/ca_bundle.pem"
         )
 
+    def test_get_admin_connection_with_region_override(
+        self, retrieve_admin_credentials, os_connect
+    ):
+        sunbeam.core.openstack_api.get_admin_connection(
+            Mock(), Mock(), region_name="RegionOne"
+        )
+        assert os_connect.call_args.kwargs["region_name"] == "RegionOne"
+
     def test_guests_on_hypervisor(self):
         conn = Mock()
         get_admin_connection.return_value = conn

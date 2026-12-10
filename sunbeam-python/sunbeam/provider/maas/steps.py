@@ -57,8 +57,8 @@ from sunbeam.core.juju import (
     UnitNotFoundException,
 )
 from sunbeam.core.manifest import Manifest
-from sunbeam.core.ovn import OvnManager
 from sunbeam.core.openstack_api import get_admin_connection
+from sunbeam.core.ovn import OvnManager
 from sunbeam.core.steps import CreateLoadBalancerIPPoolsStep
 from sunbeam.core.terraform import TerraformHelper
 from sunbeam.lazy import LazyImport
@@ -3172,6 +3172,7 @@ class MaasConfigureEncryptedStorageStep(BaseStep):
             TimeoutError,
             ValueError,
             KeyError,
+            click.ClickException,
             openstack.exceptions.SDKException,
             keystoneauth_exceptions.ClientException,
         )

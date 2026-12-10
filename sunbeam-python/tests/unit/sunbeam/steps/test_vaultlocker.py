@@ -143,9 +143,17 @@ def test_first_setup_requires_vault_integration(ready_status):
     ready_status.apps[APPLICATION].units[f"{APPLICATION}/0"].subordinates[
         f"{VAULTLOCKER}/0"
     ] = replace(
-        subordinate, workload_status=StatusInfo(current="active", message="Starting")
+        subordinate, workload_status=StatusInfo(current="waiting", message="Starting")
     )
     assert not DeployVaultlockerStep._is_vaultlocker_ready(
+        ready_status, {"0"}, require_vault_integration=True
+    )
+    ready_status.apps[APPLICATION].units[f"{APPLICATION}/0"].subordinates[
+        f"{VAULTLOCKER}/0"
+    ] = replace(
+        subordinate, workload_status=StatusInfo(current="active", message="Ready")
+    )
+    assert DeployVaultlockerStep._is_vaultlocker_ready(
         ready_status, {"0"}, require_vault_integration=True
     )
 
@@ -262,8 +270,8 @@ def test_run_confirms_offer_after_waiting(step, ready_status):
 def test_run_does_not_confirm_offer_with_one_unhealthy_host(step, ready_status):
     step.target_nodes = ["compute-1.example.com", "compute-2.example.com"]
     step.client.cluster.get_node_info.side_effect = [
-        {"machineid": "0"},
-        {"machineid": "1"},
+        {"machineid": 0},
+        {"machineid": 1},
     ]
     ready_status.apps[APPLICATION].units[f"{APPLICATION}/1"].subordinates.clear()
 
@@ -294,7 +302,7 @@ def test_run_does_not_confirm_offer_without_vault_integration(step, ready_status
         for name, subordinate in unit.subordinates.items():
             unit.subordinates[name] = replace(
                 subordinate,
-                workload_status=StatusInfo(current="active", message="Starting"),
+                workload_status=StatusInfo(current="waiting", message="Starting"),
             )
 
     def wait(predicate, *args, **kwargs):
@@ -321,6 +329,8 @@ def test_run_does_not_confirm_offer_without_vault_integration(step, ready_status
 
 def test_remote_offer_is_integrated_before_readiness_check(step, ready_status):
     step.vault_offer_url = "vault-controller:admin/vault.vault-kv"
+    step.jhelper.controller = "deployment-controller"
+    step.jhelper.get_model_name_with_owner.return_value = "admin/machine-model"
     calls = []
 
     def apply(context):
@@ -350,7 +360,7 @@ def test_remote_offer_is_integrated_before_readiness_check(step, ready_status):
     assert result.result_type == ResultType.COMPLETED
     assert calls == ["apply", "integrate", "wait", "confirm"]
     integrate.assert_called_once_with(
-        "machine-model",
+        "deployment-controller:admin/machine-model",
         "vaultlocker-hypervisor:vault-kv",
         "vault-controller:admin/vault.vault-kv",
     )
@@ -423,6 +433,8 @@ def test_remote_offer_integration_failure_does_not_confirm_offer(step):
 
 def test_remote_offer_retry_accepts_existing_integration(step):
     step.vault_offer_url = "vault-controller:admin/vault.vault-kv"
+    step.jhelper.controller = "deployment-controller"
+    step.jhelper.get_model_name_with_owner.return_value = "admin/machine-model"
     with (
         mock.patch(
             "sunbeam.steps.hypervisor.get_vault_kv_offer_url",
@@ -450,7 +462,7 @@ def test_remote_offer_retry_accepts_existing_integration(step):
     juju_cmd.assert_called_once_with(
         "integrate",
         "-m",
-        "machine-model",
+        "deployment-controller:admin/machine-model",
         "vaultlocker-hypervisor:vault-kv",
         step.vault_offer_url,
         json_format=False,
@@ -461,7 +473,7 @@ def test_remote_offer_retry_accepts_existing_integration(step):
 
 def test_run_uses_selected_machine_and_skips_all_hypervisor_wait(step, ready_status):
     step.target_nodes = ["compute-1.example.com"]
-    step.client.cluster.get_node_info.return_value = {"machineid": "0"}
+    step.client.cluster.get_node_info.return_value = {"machineid": 0}
     with (
         mock.patch(
             "sunbeam.steps.hypervisor.get_vault_kv_offer_url", return_value=None
@@ -580,7 +592,9 @@ def test_run_reports_readiness_timeout(step):
     ):
         result = step.run(mock.MagicMock())
     assert result.result_type == ResultType.FAILED
-    assert "Vaultlocker is not ready" in result.message
+    assert (
+        result.message == "Vaultlocker did not reach active workload status: timed out"
+    )
     set_offer.assert_not_called()
 
 
