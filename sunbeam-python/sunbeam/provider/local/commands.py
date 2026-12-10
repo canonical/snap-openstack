@@ -2090,25 +2090,13 @@ def configure_cmd(
     tfhelper.env = (tfhelper.env or {}) | admin_credentials
     answer_file = tfhelper.path / "config.auto.tfvars.json"
 
-    plan.extend(
-        [
-            LocalUserQuestions(
-                client,
-                answer_file=answer_file,
-                manifest=manifest,
-                accept_defaults=accept_defaults,
-            ),
-            TerraformDemoInitStep(client, tfhelper),
-            DemoSetup(client=client, tfhelper=tfhelper, answer_file=answer_file),
-            UserOpenRCStep(
-                client=client,
-                tfhelper=tfhelper,
-                auth_url=admin_credentials["OS_AUTH_URL"],
-                auth_version=admin_credentials["OS_AUTH_VERSION"],
-                cacert=admin_credentials.get("OS_CACERT"),
-                openrc=openrc,
-            ),
-        ]
+    plan.append(
+        LocalUserQuestions(
+            client,
+            answer_file=answer_file,
+            manifest=manifest,
+            accept_defaults=accept_defaults,
+        )
     )
 
     is_microovn_deployment = (
@@ -2173,6 +2161,20 @@ def configure_cmd(
             )
         )
 
+    plan.extend(
+        [
+            TerraformDemoInitStep(client, tfhelper),
+            DemoSetup(client=client, tfhelper=tfhelper, answer_file=answer_file),
+            UserOpenRCStep(
+                client=client,
+                tfhelper=tfhelper,
+                auth_url=admin_credentials["OS_AUTH_URL"],
+                auth_version=admin_credentials["OS_AUTH_VERSION"],
+                cacert=admin_credentials.get("OS_CACERT"),
+                openrc=openrc,
+            ),
+        ]
+    )
     run_plan(plan, console, show_hints)
     dashboard_url = retrieve_dashboard_url(jhelper_keystone)
     console.print("The cloud has been configured for sample usage.")
