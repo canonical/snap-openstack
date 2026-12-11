@@ -4,6 +4,7 @@
 import copy
 import ipaddress
 import logging
+import re
 import typing
 from pathlib import Path
 from typing import Any
@@ -212,6 +213,38 @@ def _default_software_config() -> SoftwareConfig:
     )
 
 
+_HOSTNAME_LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
+
+
+def validate_ntp_server(server: str) -> str:
+    """Validate a single NTP server entry and return it normalised.
+
+    Accepts an IPv4 address, an IPv6 address (with or without brackets)
+    or an RFC 1123 hostname. Ports, schemes and chrony options are not
+    accepted: advanced chrony settings are out of scope for the manifest.
+    """
+    if not isinstance(server, str):
+        raise ValueError(f"Invalid NTP server {server!r}: must be a string")
+    value = server.strip()
+    candidate = value[1:-1] if value.startswith("[") and value.endswith("]") else value
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        pass
+    hostname = value.rstrip(".")
+    if (
+        hostname
+        and len(hostname) <= 253
+        and all(_HOSTNAME_LABEL.match(label) for label in hostname.split("."))
+        # A purely numeric dotted name is a malformed IPv4 address, not a host.
+        and not hostname.replace(".", "").isdigit()
+    ):
+        return hostname.lower()
+    raise ValueError(
+        f"Invalid NTP server {server!r}: expected a hostname or an IP address"
+    )
+
+
 def _str_serialize(value: Any | None) -> str | None:
     if value is not None:
         return str(value)
@@ -383,6 +416,30 @@ class CoreConfig(ManifestModel):
     pci: _PCI | None = None
     horizon: _HorizonConfig | None = None
     dpdk: _DPDK | None = None
+    ntp_servers: list[str] | None = pydantic.Field(
+        default=None,
+        validation_alias=AliasChoices("ntp-servers", "ntp_servers"),
+        serialization_alias="ntp-servers",
+        alias="ntp-servers",
+        description=(
+            "Cloud-wide NTP servers (hostnames or IP addresses) used by every"
+            " chrony-client unit. Omit to use the charm's Ubuntu defaults."
+        ),
+    )
+
+    @pydantic.field_validator("ntp_servers")
+    @classmethod
+    def _validate_ntp_servers(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return v
+        if not v:
+            raise ValueError(
+                "ntp-servers must not be empty, omit it to use the default sources"
+            )
+        servers = [validate_ntp_server(server) for server in v]
+        if len(set(servers)) != len(servers):
+            raise ValueError("ntp-servers must not contain duplicate entries")
+        return servers
 
     @pydantic.model_validator(mode="after")
     def _normalize_legacy_endpoint_pool(self) -> typing.Self:

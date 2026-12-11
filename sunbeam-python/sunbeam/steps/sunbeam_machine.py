@@ -6,9 +6,9 @@ from typing import Any
 
 from sunbeam import versions
 from sunbeam.clusterd.client import Client
-from sunbeam.core.common import Role
+from sunbeam.core.common import Result, ResultType, Role, StepContext
 from sunbeam.core.deployment import Deployment, Networks
-from sunbeam.core.juju import JujuHelper
+from sunbeam.core.juju import JujuException, JujuHelper, JujuWaitException
 from sunbeam.core.manifest import CharmManifest, Manifest
 from sunbeam.core.steps import (
     DeployMachineApplicationStep,
@@ -16,6 +16,8 @@ from sunbeam.core.steps import (
     RemoveMachineUnitsStep,
 )
 from sunbeam.core.terraform import TerraformHelper
+from sunbeam.steps.chrony import APPLICATION as CHRONY_CLIENT_APPLICATION
+from sunbeam.steps.chrony import CHRONY_CLIENT_APP_TIMEOUT, chrony_client_config
 
 LOG = logging.getLogger(__name__)
 CONFIG_KEY = "TerraformVarsSunbeamMachine"
@@ -31,7 +33,7 @@ SUNBEAM_MACHINE_ROLES = (
     Role.STORAGE,
     Role.REGION_CONTROLLER,
 )
-SUBORDINATE_APPLICATIONS = [EPA_ORCHESTRATOR_APPLICATION]
+SUBORDINATE_APPLICATIONS = [EPA_ORCHESTRATOR_APPLICATION, CHRONY_CLIENT_APPLICATION]
 
 
 class DeploySunbeamMachineApplicationStep(DeployMachineApplicationStep):
@@ -68,6 +70,39 @@ class DeploySunbeamMachineApplicationStep(DeployMachineApplicationStep):
         """Return application timeout."""
         return SUNBEAM_MACHINE_APP_TIMEOUT
 
+    def run(self, context: StepContext) -> Result:
+        """Deploy sunbeam-machine, then wait for its chrony-client subordinate.
+
+        Terraform returns once the juju-info relation exists, while the
+        chrony-client units may still be installing or end up blocked. Waiting
+        for sunbeam-machine alone would report success in that case.
+        """
+        result = super().run(context)
+        if result.result_type != ResultType.COMPLETED or not self.wait_for_readiness:
+            return result
+        return self._wait_for_chrony_client()
+
+    def _wait_for_chrony_client(self) -> Result:
+        try:
+            principal = self.jhelper.get_application(self.application, self.model)
+        except JujuException as e:
+            return Result(ResultType.FAILED, str(e))
+        if not principal.units:
+            # No principal units: Juju creates no subordinate units to wait for.
+            LOG.debug("No %s units, not waiting for chrony-client", self.application)
+            return Result(ResultType.COMPLETED)
+        try:
+            self.jhelper.wait_application_ready(
+                CHRONY_CLIENT_APPLICATION,
+                self.model,
+                accepted_status=["active"],
+                timeout=CHRONY_CLIENT_APP_TIMEOUT,
+            )
+        except (JujuWaitException, TimeoutError) as e:
+            LOG.warning("chrony-client is not ready in %s: %r", self.model, e)
+            return Result(ResultType.FAILED, f"chrony-client is not ready: {e}")
+        return Result(ResultType.COMPLETED)
+
     def extra_tfvars(self) -> dict:
         """Extra terraform vars to pass to terraform apply."""
         tfvars: dict[str, Any] = {
@@ -86,6 +121,10 @@ class DeploySunbeamMachineApplicationStep(DeployMachineApplicationStep):
             "charm_epa_orchestrator_config": {
                 "snap-channel": versions.OPENSTACK_CHANNEL
             },
+            # Always passed, even when empty: an empty dict clears a previous
+            # ntp-servers override so the charm falls back to Ubuntu defaults.
+            # Config under software.charms.chrony-client still wins.
+            "charm_chrony_client_config": chrony_client_config(self.manifest),
         }
 
         epa_charm_manifest: CharmManifest | None = (

@@ -590,8 +590,26 @@ class JujuHelper:
         to: list[str] | None = None,
         config: dict | None = None,
         base: str = JUJU_BASE,
+        *,
+        subordinate: bool = False,
     ):
-        """Deploy an application."""
+        """Deploy an application.
+
+        :subordinate: Deploy a subordinate charm. Juju creates its units when it
+            is integrated with a principal, and rejects any unit count or
+            placement for it: ``--num-units 0`` fails with "must be a positive
+            integer", and any explicit ``--num-units``/``--to`` fails with
+            "cannot use --num-units or --to with subordinate application". The
+            deploy command is therefore sent with neither flag.
+        """
+        if subordinate:
+            if to or num_units != 1:
+                raise ValueError(
+                    f"Subordinate application {name!r} cannot be deployed with"
+                    " units or placement"
+                )
+            # jubilant only emits --num-units when the value is not 1.
+            num_units = 1
         with self._model(model) as juju:
             juju.deploy(
                 charm,
@@ -1113,6 +1131,25 @@ class JujuHelper:
                     raise ApplicationNotFoundException(f"App {app!r} not found") from e
                 raise JujuException(
                     f"Failed to set config on application {app!r} in model {model!r}"
+                ) from e
+
+    def reset_app_config(self, app: str, model: str, keys: list[str]) -> None:
+        """Reset charm config keys of an application to their defaults.
+
+        :app: Name of the application.
+        :model: Name of the model.
+        :keys: Config keys to reset.
+        """
+        if not keys:
+            return
+        with self._model(model) as juju:
+            try:
+                juju.cli("config", app, "--reset", ",".join(keys))
+            except jubilant.CLIError as e:
+                if "not found" in e.stderr:
+                    raise ApplicationNotFoundException(f"App {app!r} not found") from e
+                raise JujuException(
+                    f"Failed to reset config on application {app!r} in model {model!r}"
                 ) from e
 
     def _generate_juju_credential(self, user: dict) -> dict:
