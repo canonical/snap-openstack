@@ -2048,8 +2048,15 @@ def test_machine_readiness_uses_union_of_node_roles(
 
 
 @pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize(
+    "placements",
+    [
+        {"microovn": ["0", "1", "2"]},
+        {"microovn": ["0", "1"], "microovn-arm64": ["2"]},
+    ],
+)
 def test_observability_initializes_microovn_before_readiness_state_pull(
-    deployment, readiness_states, jhelper, mocker, external
+    deployment, readiness_states, jhelper, mocker, external, placements
 ):
     from click.testing import CliRunner
 
@@ -2074,13 +2081,14 @@ def test_observability_initializes_microovn_before_readiness_state_pull(
                     "instances": [
                         {
                             "attributes": {
-                                "name": "microovn",
+                                "name": app,
                                 "units": 0,
-                                "machines": ["0", "1", "2"],
+                                "machines": machines,
                             }
                         }
                     ],
                 }
+                for app, machines in placements.items()
             ]
         }
 
@@ -2088,7 +2096,7 @@ def test_observability_initializes_microovn_before_readiness_state_pull(
     microovn.pull_state.side_effect = pull_state
     readiness_states["microovn-plan"] = microovn
     agent_state = readiness_states["grafana-agent-plan"].pull_state.return_value
-    agent_state["resources"].append(
+    agent_state["resources"].extend(
         {
             "mode": "managed",
             "type": "juju_integration",
@@ -2100,12 +2108,13 @@ def test_observability_initializes_microovn_before_readiness_state_pull(
                                 "name": "opentelemetry-collector",
                                 "endpoint": "cos-agent",
                             },
-                            {"name": "microovn", "endpoint": "cos-agent"},
+                            {"name": app, "endpoint": "cos-agent"},
                         ]
                     }
                 }
             ],
         }
+        for app in placements
     )
     mocker.patch(
         "sunbeam.features.observability.feature.JujuHelper", return_value=jhelper
@@ -2149,7 +2158,11 @@ def test_observability_initializes_microovn_before_readiness_state_pull(
     assert "Observability enabled" in result.output
     assert [call[0] for call in microovn.mock_calls] == ["init", "pull_state"]
     requirements = jhelper.wait_until_models_ready.call_args.args[0]
-    assert requirements["machines"]["microovn"].machines == ["0", "1", "2"]
+    machine_requirements = requirements["machines"]
+    collector = machine_requirements["opentelemetry-collector"]
+    for app, machines in placements.items():
+        assert machine_requirements[app].machines == machines
+        assert collector.principals[app] == machines
 
 
 @pytest.mark.parametrize("external", [False, True])

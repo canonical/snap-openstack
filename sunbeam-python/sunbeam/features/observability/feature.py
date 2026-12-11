@@ -1389,15 +1389,17 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
             if not placements:
                 machines[app].status = ["active", "unknown"]
             principals[app] = placements
-        if MICROOVN_APP in machines:
-            microovn = terraform_readiness(
-                deployment.get_tfhelper("microovn-plan"), [MICROOVN_APP]
-            )[MICROOVN_APP]
-            machines[MICROOVN_APP].machines = microovn.machines
-            machines[MICROOVN_APP].status = ["active", "unknown"]
-            if microovn.machines is None:
-                raise ValueError("MicroOVN placement missing from Terraform state")
-            principals[MICROOVN_APP] = microovn.machines
+        microovn_apps = sorted(MICROOVN_APPS & machines.keys())
+        if microovn_apps:
+            microovn_requirements = terraform_readiness(
+                deployment.get_tfhelper("microovn-plan"), microovn_apps
+            )
+            for app, requirement in microovn_requirements.items():
+                if requirement.machines is None:
+                    raise ValueError(f"{app} placement missing from Terraform state")
+                machines[app].machines = requirement.machines
+                machines[app].status = ["active", "unknown"]
+                principals[app] = requirement.machines
         if "openstack-hypervisor" in machines:
             machines["openstack-hypervisor"].status = ["active", "unknown"]
             if not client.cluster.list_nodes_by_role("storage"):
