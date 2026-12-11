@@ -8,15 +8,21 @@ This feature have options to deploy a COS Lite stack internally
 or point to an external COS Lite.
 """
 
+import abc
 import copy
 import enum
 import json
 import logging
 import queue
-from collections.abc import Collection
+import socket
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import click
+from jubilant import CLIError
 from jubilant.statustypes import AppStatus
 from packaging.version import Version
 from rich.console import Console
@@ -26,11 +32,13 @@ from sunbeam.clusterd.client import Client
 from sunbeam.clusterd.service import (
     ClusterServiceUnavailableException,
     ConfigItemNotFoundException,
+    TerraformPlanLockConflictException,
 )
 from sunbeam.core.checks import (
     Check,
     JujuControllerRegistrationCheck,
     JujuLoginCheck,
+    VerifyBootstrappedCheck,
     run_preflight_checks,
 )
 from sunbeam.core.common import (
@@ -93,7 +101,7 @@ from sunbeam.steps.juju import (
 )
 from sunbeam.steps.k8s import CREDENTIAL_SUFFIX
 from sunbeam.steps.openstack import ValidateInfraAppsStep
-from sunbeam.steps.readiness import WaitForFeatureReadyStep, terraform_readiness
+from sunbeam.steps.readiness import WaitForFeatureReadyStep, application_readiness
 from sunbeam.utils import click_option_show_hints, pass_method_obj
 from sunbeam.versions import TRAEFIK_CHANNEL
 
@@ -101,6 +109,7 @@ LOG = logging.getLogger(__name__)
 console = Console()
 
 OBSERVABILITY_FEATURE_KEY = "ObservabilityProviderType"
+OBSERVABILITY_OPERATION_LOCK = "observability-operation"
 OBSERVABILITY_MODEL = "observability"
 OBSERVABILITY_DEPLOY_TIMEOUT = 1800  # 30 minutes
 OBSERVABILITY_AGENT_K8S_DEPLOY_TIMEOUT = 1800  # 30 minutes
@@ -142,6 +151,19 @@ OBSERVABILITY_OFFER_INTERFACES = [
 OBSERVABILITY_AGENT_INTEGRATION_APPS = ["openstack-hypervisor", "microceph", "k8s"]
 OBSERVABILITY_AGENT_APP = "opentelemetry-collector"
 OBSERVABILITY_AGENT_INFRA_APP = "opentelemetry-collector-infra"
+COS_APPLICATIONS = (
+    "traefik",
+    "alertmanager",
+    "prometheus",
+    "grafana",
+    "catalogue",
+    "loki",
+)
+COS_OFFER_ENDPOINTS = {
+    "grafana-dashboards-provider": "grafana-dashboard-offer-url",
+    "send-remote-write": "receive-remote-write-offer-url",
+    "send-loki-logs": "logging-offer-url",
+}
 MICROOVN_APPS = {"microovn", "microovn-arm64"}
 NETWORK_AGENTS_CHARM = "openstack-network-agents"
 SUNBEAM_MACHINE_APP = "sunbeam-machine"
@@ -483,6 +505,8 @@ class DeployObservabilityAgentStep(BaseStep, JujuStepHelper):
         self.accepted_app_status = accepted_app_status
         self.client = self.deployment.get_client()
         self.model = self.deployment.openstack_machines_model
+        self.integration_apps: list[str] = []
+        self.principal_units: dict[str, int] = {}
 
     def run(self, context: StepContext) -> Result:
         """Execute configuration using terraform."""
@@ -492,11 +516,19 @@ class DeployObservabilityAgentStep(BaseStep, JujuStepHelper):
         except JujuException as e:
             return Result(ResultType.FAILED, str(e))
 
+        self.integration_apps = machine_collector_applications(
+            self.jhelper, self.model, apps
+        )
+        self.principal_units = {
+            name: len(apps[name].units)
+            for name in [SUNBEAM_MACHINE_APP, *self.integration_apps]
+            if name in apps
+            and not apps[name].subordinate_to
+            and apps[name].charm_name != NETWORK_AGENTS_CHARM
+        }
         extra_tfvars = {
             "principal-application-model-uuid": self.jhelper.get_model_uuid(self.model),
-            "observability-agent-integration-apps": machine_collector_applications(
-                self.jhelper, self.model, apps
-            ),
+            "observability-agent-integration-apps": self.integration_apps,
             "observability-agent-integration-apps-juju-info": [SUNBEAM_MACHINE_APP],
             "opentelemetry-collector-base": charm_base,
             # Workaround for https://github.com/canonical/opentelemetry-collector-k8s-operator/issues/265
@@ -629,8 +661,16 @@ class RemoveHardwareObserverStep(BaseStep, JujuStepHelper):
     def run(self, context: StepContext) -> Result:
         """Destroy hardware-observer terraform plan and wait for app to be gone."""
         try:
+            model_uuid = self.jhelper.get_model_uuid(self.model)
+            self.tfhelper.update_tfvars(
+                self.client,
+                self.manifest,
+                tfvar_config=self._CONFIG,
+                override_tfvars={"principal-application-model-uuid": model_uuid},
+                persist=False,
+            )
             self.tfhelper.destroy(reporter=context.reporter)
-        except TerraformException as e:
+        except (JujuException, TerraformException, TerraformStateLockedException) as e:
             LOG.exception("Error destroying hardware observer")
             return Result(ResultType.FAILED, str(e))
 
@@ -645,7 +685,7 @@ class RemoveHardwareObserverStep(BaseStep, JujuStepHelper):
             return Result(ResultType.FAILED, str(e))
 
         extra_tfvars = {
-            "principal-application-model-uuid": self.jhelper.get_model_uuid(self.model),
+            "principal-application-model-uuid": model_uuid,
         }
         update_config(self.client, self._CONFIG, extra_tfvars)
 
@@ -740,8 +780,15 @@ class RemoveObservabilityStackStep(BaseStep, JujuStepHelper):
     def run(self, context: StepContext) -> Result:
         """Execute configuration using terraform."""
         try:
+            self.tfhelper.update_tfvars(
+                self.deployment.get_client(),
+                self.manifest,
+                tfvar_config=COS_CONFIG_KEY,
+                override_tfvars={"model": self.model, "cloud": self.cloud},
+                persist=False,
+            )
             self.tfhelper.destroy(reporter=context.reporter)
-        except TerraformException as e:
+        except (TerraformException, TerraformStateLockedException) as e:
             LOG.warning("Error destroying Observability Stack: %r", e)
             return Result(ResultType.FAILED, str(e))
 
@@ -781,8 +828,16 @@ class RemoveObservabilityAgentStep(BaseStep, JujuStepHelper):
     def run(self, context: StepContext) -> Result:
         """Execute configuration using terraform."""
         try:
+            model_uuid = self.jhelper.get_model_uuid(self.model)
+            self.tfhelper.update_tfvars(
+                self.client,
+                self.manifest,
+                tfvar_config=self._CONFIG,
+                override_tfvars={"principal-application-model-uuid": model_uuid},
+                persist=False,
+            )
             self.tfhelper.destroy(reporter=context.reporter)
-        except TerraformException as e:
+        except (JujuException, TerraformException, TerraformStateLockedException) as e:
             LOG.warning("Error destroying observability agent: %r", e)
             return Result(ResultType.FAILED, str(e))
 
@@ -798,7 +853,7 @@ class RemoveObservabilityAgentStep(BaseStep, JujuStepHelper):
             return Result(ResultType.FAILED, str(e))
 
         extra_tfvars = {
-            "principal-application-model-uuid": self.jhelper.get_model_uuid(self.model),
+            "principal-application-model-uuid": model_uuid,
             "observability-agent-integration-apps": [],
         }
         # Offer URLs from COS are added from feature
@@ -833,12 +888,14 @@ class DeployObservabilityAgentInfraStep(BaseStep, JujuStepHelper):
         self.accepted_app_status = accepted_app_status
         self.client = self.deployment.get_client()
         self.model = self.deployment.infra_model  # type: ignore [attr-defined]
+        self.principal_units = 0
 
     def run(self, context: StepContext) -> Result:
         """Execute configuration using terraform."""
         try:
             apps = self.jhelper.get_model_status(self.model).apps
             charm_base = machine_collector_base(apps, SUNBEAM_CLUSTERD_APP, self.model)
+            self.principal_units = len(apps[SUNBEAM_CLUSTERD_APP].units)
         except JujuException as e:
             return Result(ResultType.FAILED, str(e))
 
@@ -909,8 +966,16 @@ class RemoveObservabilityAgentInfraStep(BaseStep, JujuStepHelper):
     def run(self, context: StepContext) -> Result:
         """Execute configuration using terraform."""
         try:
+            model_uuid = self.jhelper.get_model_uuid(self.model)
+            self.tfhelper.update_tfvars(
+                self.client,
+                self.manifest,
+                tfvar_config=self._CONFIG,
+                override_tfvars={"principal-application-model-uuid": model_uuid},
+                persist=False,
+            )
             self.tfhelper.destroy(reporter=context.reporter)
-        except TerraformException as e:
+        except (JujuException, TerraformException, TerraformStateLockedException) as e:
             LOG.warning("Error destroying observability agent in infra model: %r", e)
             return Result(ResultType.FAILED, str(e))
 
@@ -928,7 +993,7 @@ class RemoveObservabilityAgentInfraStep(BaseStep, JujuStepHelper):
             return Result(ResultType.FAILED, str(e))
 
         extra_tfvars = {
-            "principal-application-model-uuid": self.jhelper.get_model_uuid(self.model),
+            "principal-application-model-uuid": model_uuid,
             "observability-agent-integration-apps": [],
         }
         # Offer URLs from COS are added from feature
@@ -978,17 +1043,7 @@ class IntegrateRemoteCosOffersStep(BaseStep, JujuStepHelper):
         self.feature = feature
         self.jhelper = jhelper
         self.model = OPENSTACK_MODEL
-        self.relations = [
-            (
-                "grafana-dashboards-provider",
-                self.feature.grafana_offer_url,
-            ),
-            (
-                "send-remote-write",
-                self.feature.prometheus_offer_url,
-            ),
-            ("send-loki-logs", self.feature.loki_offer_url),
-        ]
+        self.relations = list(feature.external_offer_relations().items())
 
     def run(self, context: StepContext) -> Result:
         """Execute integrations using external offers."""
@@ -1046,11 +1101,7 @@ class RemoveRemoteCosOffersStep(BaseStep, JujuStepHelper):
         self.deployment = deployment
         self.feature = feature
         self.jhelper = jhelper
-        self.endpoints = [
-            "grafana-dashboards-provider",
-            "send-remote-write",
-            "send-loki-logs",
-        ]
+        self.endpoints = list(COS_OFFER_ENDPOINTS)
 
     def _get_relations(self, model: str, endpoints: list[str]) -> list[tuple[str, str]]:
         """Return model relations for the provided endpoints."""
@@ -1286,136 +1337,87 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
         # named opentelemetry-collector
         return ["opentelemetry-collector"]
 
-    def _readiness_requirements(
-        self, deployment: Deployment, jhelper: JujuHelper
-    ) -> dict[str, dict[str, ApplicationReadiness]]:
-        """Freeze intended integrations and per-principal subordinate coverage."""
-        collectors = [OBSERVABILITY_AGENT_APP, OBSERVABILITY_AGENT_INFRA_APP]
-        result = {
-            OPENSTACK_MODEL: terraform_readiness(
-                deployment.get_tfhelper(self.tfplan),
-                collectors,
-                integration_apps=collectors,
-            )
+    def external_offer_relations(self) -> dict[str, str]:
+        """Offer integrations configured by the external enable command."""
+        return {
+            "grafana-dashboards-provider": self.grafana_offer_url,
+            "send-remote-write": self.prometheus_offer_url,
+            "send-loki-logs": self.loki_offer_url,
         }
-        machines = self._machine_readiness_requirements(deployment)
-        result[deployment.openstack_machines_model] = machines
-        if self.get_provider_type() == ProviderType.EMBEDDED:
-            result[OBSERVABILITY_MODEL] = terraform_readiness(
-                deployment.get_tfhelper(self.tfplan_cos)
-            )
-        if is_maas_deployment(deployment):
-            infra_model = deployment.infra_model  # type: ignore [attr-defined]
-            infra = terraform_readiness(
-                deployment.get_tfhelper(self.tfplan_observability_agent_infra),
-                [OBSERVABILITY_AGENT_APP],
-                integration_apps=[OBSERVABILITY_AGENT_APP],
-            )
-            placements = list(jhelper.get_machines(infra_model))
-            infra.setdefault(
-                SUNBEAM_CLUSTERD_APP, ApplicationReadiness()
-            ).machines = placements
-            infra[OBSERVABILITY_AGENT_APP].units = None
-            infra[OBSERVABILITY_AGENT_APP].principals = {
-                SUNBEAM_CLUSTERD_APP: placements
-            }
-            result[infra_model] = infra
-        if self.get_provider_type() == ProviderType.EXTERNAL:
-            offers = {
-                "grafana-dashboards-provider": self.grafana_offer_url,
-                "send-remote-write": self.prometheus_offer_url,
-                "send-loki-logs": self.loki_offer_url,
-            }
-            for apps in result.values():
-                for app in collectors:
-                    if app in apps:
-                        for endpoint, offer in offers.items():
-                            if offer:
-                                apps[app].relations.setdefault(endpoint, set()).add(
-                                    offer.rsplit(".", 1)[-1]
-                                )
-        return deployment.get_feature_manager().readiness_requirements(
-            deployment, result, enabling=self
-        )
 
-    def _machine_readiness_requirements(
-        self, deployment: Deployment
-    ) -> dict[str, ApplicationReadiness]:
-        """Require collector coverage on every intended principal placement."""
-        machines = terraform_readiness(
-            deployment.get_tfhelper(self.tfplan_observability_agent),
-            [OBSERVABILITY_AGENT_APP],
-            integration_apps=[OBSERVABILITY_AGENT_APP],
-        )
-        hardware = terraform_readiness(
-            deployment.get_tfhelper(self.tfplan_hardware_observer),
-            [HARDWARE_OBSERVER_APP],
-            integration_apps=[HARDWARE_OBSERVER_APP],
-        )
-        for app, requirement in hardware.items():
-            if app not in machines:
-                machines[app] = requirement
-            else:
-                for endpoint, peers in requirement.relations.items():
-                    machines[app].relations.setdefault(endpoint, set()).update(peers)
-        machines.setdefault(SUNBEAM_MACHINE_APP, ApplicationReadiness())
-        machines[OBSERVABILITY_AGENT_APP].relations.setdefault("juju-info", set()).add(
-            SUNBEAM_MACHINE_APP
-        )
-        machines[HARDWARE_OBSERVER_APP].relations.setdefault("general-info", set()).add(
-            SUNBEAM_MACHINE_APP
-        )
-        machines[HARDWARE_OBSERVER_APP].relations.setdefault("cos-agent", set()).add(
-            OBSERVABILITY_AGENT_APP
-        )
-        client = deployment.get_client()
-        role_map = {
-            SUNBEAM_MACHINE_APP: ["control", "compute", "storage", "region_controller"],
-            "k8s": ["control", "region_controller"],
-            "microceph": ["storage"],
-            "openstack-hypervisor": ["compute"],
-        }
-        principals: dict[str, Collection[str]] = {}
-        for app, roles in role_map.items():
-            if app not in machines:
-                continue
-            placements = {
-                str(node["machineid"])
-                for role in roles
-                for node in client.cluster.list_nodes_by_role(role)
-                if node.get("machineid", -1) != -1
+    def _wait_until_ready(
+        self,
+        deployment: Deployment,
+        jhelper: JujuHelper,
+        machine_agent: DeployObservabilityAgentStep,
+        infra_agent: DeployObservabilityAgentInfraStep | None,
+        show_hints: bool,
+    ) -> None:
+        """Check collectors, the embedded stack and relations set by this enable."""
+        embedded = self.get_provider_type() == ProviderType.EMBEDDED
+        offers = self.external_offer_relations()
+        if embedded:
+            try:
+                urls = self.get_cos_offer_urls(deployment)
+            except (KeyError, TerraformException) as exc:
+                raise click.ClickException(
+                    "Unable to read the embedded COS offers."
+                ) from exc
+            offers = {
+                endpoint: urls.get(key) or ""
+                for endpoint, key in COS_OFFER_ENDPOINTS.items()
             }
-            machines[app].machines = placements
-            if not placements:
-                machines[app].status = ["active", "unknown"]
-            principals[app] = placements
-        microovn_apps = sorted(MICROOVN_APPS & machines.keys())
-        if microovn_apps:
-            microovn_requirements = terraform_readiness(
-                deployment.get_tfhelper("microovn-plan"), microovn_apps
-            )
-            for app, requirement in microovn_requirements.items():
-                if requirement.machines is None:
-                    raise ValueError(f"{app} placement missing from Terraform state")
-                machines[app].machines = requirement.machines
-                machines[app].status = ["active", "unknown"]
-                principals[app] = requirement.machines
-        if "openstack-hypervisor" in machines:
-            machines["openstack-hypervisor"].status = ["active", "unknown"]
-            if not client.cluster.list_nodes_by_role("storage"):
-                machines["openstack-hypervisor"].status = [
-                    "active",
-                    "unknown",
-                    "waiting",
-                ]
-        machines[OBSERVABILITY_AGENT_APP].units = None
-        machines[OBSERVABILITY_AGENT_APP].principals = principals
-        machines[HARDWARE_OBSERVER_APP].units = None
-        machines[HARDWARE_OBSERVER_APP].status = ["active", "blocked"]
-        machines[HARDWARE_OBSERVER_APP].principals = {
-            SUNBEAM_MACHINE_APP: principals[SUNBEAM_MACHINE_APP]
+        if missing := [endpoint for endpoint, url in offers.items() if not url]:
+            raise click.ClickException(f"Missing COS offers for: {', '.join(missing)}")
+
+        machine_units = machine_agent.principal_units
+        sunbeam_machine_units = machine_units.get(SUNBEAM_MACHINE_APP, 0)
+        requirements = {
+            OPENSTACK_MODEL: {
+                app: ApplicationReadiness(offer_relations=offers)
+                for app in (OBSERVABILITY_AGENT_APP, OBSERVABILITY_AGENT_INFRA_APP)
+            },
+            deployment.openstack_machines_model: {
+                OBSERVABILITY_AGENT_APP: ApplicationReadiness(
+                    principals=machine_units,
+                    relations={
+                        "juju-info": {SUNBEAM_MACHINE_APP},
+                        "cos-agent": {
+                            *machine_agent.integration_apps,
+                            HARDWARE_OBSERVER_APP,
+                        },
+                    },
+                    offer_relations=offers,
+                ),
+                HARDWARE_OBSERVER_APP: ApplicationReadiness(
+                    status=("active", "blocked"),
+                    principals={SUNBEAM_MACHINE_APP: sunbeam_machine_units},
+                    relations={
+                        "general-info": {SUNBEAM_MACHINE_APP},
+                        "cos-agent": {OBSERVABILITY_AGENT_APP},
+                    },
+                ),
+            },
         }
-        return machines
+        if embedded:
+            requirements[OBSERVABILITY_MODEL] = application_readiness(COS_APPLICATIONS)
+        if infra_agent is not None:
+            requirements[infra_agent.model] = {
+                OBSERVABILITY_AGENT_APP: ApplicationReadiness(
+                    principals={SUNBEAM_CLUSTERD_APP: infra_agent.principal_units},
+                    relations={"juju-info": {SUNBEAM_CLUSTERD_APP}},
+                    offer_relations=offers,
+                )
+            }
+        run_plan(
+            [
+                WaitForFeatureReadyStep(
+                    jhelper, requirements, OBSERVABILITY_READINESS_TIMEOUT
+                )
+            ],
+            console,
+            show_hints,
+        )
 
     def set_application_timeout_on_enable(self, deployment: Deployment) -> int:
         """Set application timeout on enable."""
@@ -1459,38 +1461,104 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
         """Return provide type external or embedded."""
         raise NotImplementedError
 
-    def get_provider_type_from_cluster(self, deployment: Deployment) -> str | None:
-        """Return provider type from database.
-
-        Return None if provider type is not set in database.
-        """
+    def _read_provider_config(self, deployment: Deployment) -> dict:
         try:
-            config = read_config(deployment.get_client(), OBSERVABILITY_FEATURE_KEY)
+            return read_config(deployment.get_client(), OBSERVABILITY_FEATURE_KEY)
         except ConfigItemNotFoundException:
-            config = {}
+            return {}
 
-        return config.get("provider")
+    def get_provider_type_from_cluster(self, deployment: Deployment) -> str | None:
+        """Return the configured or partially deployed provider."""
+        return self._read_provider_config(deployment).get("provider")
 
     def pre_checks(self, deployment: Deployment) -> None:
-        """Perform preflight checks before enabling the feature.
-
-        Also copies terraform plans to required locations.
-        """
+        """Run feature preflight and reject a conflicting provider."""
         super().pre_checks(deployment)
         provider = self.get_provider_type_from_cluster(deployment)
         if provider and provider != self.get_provider_type().name:
-            raise Exception(f"Observability provider already set to {provider!r}")
+            raise click.ClickException(
+                f"Observability provider already set to {provider!r}. "
+                "Disable that provider before switching."
+            )
+
+    def _record_provider(self, deployment: Deployment) -> None:
+        """Keep provider ownership if a plan fails after making changes."""
+        provider = self.get_provider_type()
+        config: dict[str, str | dict[str, str]] = {"provider": provider.name}
+        if provider == ProviderType.EXTERNAL:
+            offers = self.external_offer_relations()
+            if any(not url for url in offers.values()):
+                raise click.ClickException("All external COS offers are required.")
+            existing = self._read_provider_config(deployment).get("offers")
+            if existing and offers != existing:
+                raise click.ClickException(
+                    "External observability offers have changed. "
+                    "Disable the existing provider before changing offers."
+                )
+            config["offers"] = offers
+        update_config(deployment.get_client(), OBSERVABILITY_FEATURE_KEY, config)
+
+    @contextmanager
+    def _operation_lock(self, deployment: Deployment) -> Iterator[None]:
+        """Serialize enable and disable across both providers and all admin nodes."""
+        client = deployment.get_client()
+        run_preflight_checks([VerifyBootstrappedCheck(client)], console)
+        cluster = client.cluster
+        lock = {
+            "ID": str(uuid.uuid4()),
+            "Operation": "Observability enable or disable",
+            "Who": socket.gethostname(),
+            "Created": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f001Z"),
+        }
+        try:
+            cluster.lock_terraform_plan(OBSERVABILITY_OPERATION_LOCK, lock)
+        except TerraformPlanLockConflictException as exc:
+            raise click.ClickException(
+                "An observability change is already in progress. "
+                "If it was interrupted, inspect the lock with "
+                "`sunbeam plans list` before unlocking."
+            ) from exc
+        failed = False
+        try:
+            yield
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            try:
+                cluster.unlock_terraform_plan(OBSERVABILITY_OPERATION_LOCK, lock)
+            except ConfigItemNotFoundException:
+                # Another administrator may have already released the lock.
+                LOG.debug("Observability operation lock is already absent")
+            except Exception as exc:
+                if not failed:
+                    raise click.ClickException(
+                        "Observability operation completed. "
+                        "Could not release the operation lock. "
+                        "Inspect it with `sunbeam plans list` before unlocking."
+                    ) from exc
+                LOG.exception("Unable to release the observability operation lock")
+
+    def enable_feature(
+        self, deployment: Deployment, config: FeatureConfig, show_hints: bool
+    ) -> None:
+        """Report success after the enabled state is persisted."""
+        with self._operation_lock(deployment):
+            super().enable_feature(deployment, config, show_hints)
+        click.echo("Observability enabled.")
+
+    def disable_feature(self, deployment: Deployment, show_hints: bool) -> None:
+        """Clean up either a completed or a partial enable for this provider."""
+        with self._operation_lock(deployment):
+            super().disable_feature(deployment, show_hints)
+            update_config(deployment.get_client(), OBSERVABILITY_FEATURE_KEY, {})
+        click.echo("Observability disabled.")
 
     def post_enable(
         self, deployment: Deployment, config: FeatureConfig, show_hints: bool
     ) -> None:
         """Handler to perform tasks after the feature is enabled."""
         super().post_enable(deployment, config, show_hints)
-        provider = {
-            "provider": self.get_provider_type().name,
-        }
-        update_config(deployment.get_client(), OBSERVABILITY_FEATURE_KEY, provider)
-
         # Grant all existing Juju users access to the observability model
         client = deployment.get_client()
         jhelper = JujuHelper(deployment.juju_controller)
@@ -1506,25 +1574,6 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
                 LOG.warning(
                     "Failed to grant %s access to observability model: %s", user_name, e
                 )
-
-    def pre_disable(self, deployment: Deployment, show_hints: bool) -> None:
-        """Handler to perform tasks before disabling the feature."""
-        super().pre_disable(deployment, show_hints)
-        try:
-            config = read_config(deployment.get_client(), OBSERVABILITY_FEATURE_KEY)
-        except ConfigItemNotFoundException:
-            config = {}
-
-        provider = config.get("provider")
-        if provider and provider != self.get_provider_type().name:
-            raise Exception(f"Observability provider set to {provider!r}")
-
-    def post_disable(self, deployment: Deployment, show_hints: bool) -> None:
-        """Handler to perform tasks after the feature is disabled."""
-        super().post_disable(deployment, show_hints)
-
-        config: dict = {}
-        update_config(deployment.get_client(), OBSERVABILITY_FEATURE_KEY, config)
 
     # @click.group(invoke_without_command=True)
     # @pass_method_obj
@@ -1632,7 +1681,24 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
         """
         # Supports --upgrade-release, so no condition required
         # based on upgrade_release flag
-        self.run_enable_plans(deployment, FeatureConfig(), show_hints)
+        self._deploy(deployment, FeatureConfig(), show_hints, enabling=False)
+
+    def run_enable_plans(
+        self, deployment: Deployment, config: FeatureConfig, show_hints: bool
+    ) -> None:
+        """Deploy the provider and check its readiness during enablement."""
+        self._deploy(deployment, config, show_hints, enabling=True)
+
+    @abc.abstractmethod
+    def _deploy(
+        self,
+        deployment: Deployment,
+        config: FeatureConfig,
+        show_hints: bool,
+        *,
+        enabling: bool,
+    ) -> None:
+        """Apply the provider's plans for enablement or refresh."""
 
 
 class EmbeddedObservabilityFeature(ObservabilityFeature):
@@ -1661,9 +1727,14 @@ class EmbeddedObservabilityFeature(ObservabilityFeature):
         ]
         run_plan(plan, console, show_hints)
 
-    def run_enable_plans(
-        self, deployment: Deployment, config: FeatureConfig, show_hints: bool
-    ):
+    def _deploy(
+        self,
+        deployment: Deployment,
+        config: FeatureConfig,
+        show_hints: bool,
+        *,
+        enabling: bool,
+    ) -> None:
         """Run the enablement plans for embedded."""
         jhelper = JujuHelper(deployment.juju_controller)
 
@@ -1695,6 +1766,9 @@ class EmbeddedObservabilityFeature(ObservabilityFeature):
             show_hints,
         )
 
+        if enabling:
+            self._record_provider(deployment)
+
         plan = []
         if self.user_manifest:
             plan.append(AddManifestStep(deployment, self.user_manifest))
@@ -1722,11 +1796,12 @@ class EmbeddedObservabilityFeature(ObservabilityFeature):
             ),
         ]
 
+        machine_agent = DeployObservabilityAgentStep(
+            deployment, config, self, tfhelper_observability_agent, jhelper
+        )
         observability_agent_plan = [
             TerraformInitStep(tfhelper_observability_agent),
-            DeployObservabilityAgentStep(
-                deployment, config, self, tfhelper_observability_agent, jhelper
-            ),
+            machine_agent,
         ]
 
         hardware_observer_plan = [
@@ -1742,34 +1817,22 @@ class EmbeddedObservabilityFeature(ObservabilityFeature):
         run_plan(observability_agent_plan, console, show_hints)
         run_plan(hardware_observer_plan, console, show_hints)
 
+        infra_agent = None
         if is_maas_deployment(deployment):
-            tfhelper_observability_agent_infra = deployment.get_tfhelper(
+            infra_helper = deployment.get_tfhelper(
                 self.tfplan_observability_agent_infra
             )
-            infra_agent_plan = [
-                TerraformInitStep(tfhelper_observability_agent_infra),
-                DeployObservabilityAgentInfraStep(
-                    deployment,
-                    self,
-                    tfhelper_observability_agent_infra,
-                    jhelper,
-                ),
-            ]
-            run_plan(infra_agent_plan, console, show_hints)
+            infra_agent = DeployObservabilityAgentInfraStep(
+                deployment, self, infra_helper, jhelper
+            )
+            run_plan(
+                [TerraformInitStep(infra_helper), infra_agent], console, show_hints
+            )
 
-        run_plan(
-            [
-                TerraformInitStep(deployment.get_tfhelper("microovn-plan")),
-                WaitForFeatureReadyStep(
-                    jhelper,
-                    lambda: self._readiness_requirements(deployment, jhelper),
-                    OBSERVABILITY_READINESS_TIMEOUT,
-                ),
-            ],
-            console,
-            show_hints,
-        )
-        click.echo("Observability enabled.")
+        if enabling:
+            self._wait_until_ready(
+                deployment, jhelper, machine_agent, infra_agent, show_hints
+            )
 
     def run_disable_plans(self, deployment: Deployment, show_hints: bool):
         """Run the disablement plans for embedded."""
@@ -1837,8 +1900,6 @@ class EmbeddedObservabilityFeature(ObservabilityFeature):
 
         run_plan(observability_agent_plan, console, show_hints)
         run_plan(cos_plan, console, show_hints)
-
-        click.echo("Observability disabled.")
 
     @click.command()
     @pass_method_obj
@@ -1926,9 +1987,14 @@ class EmbeddedObservabilityFeature(ObservabilityFeature):
 class ExternalObservabilityFeature(ObservabilityFeature):
     name = "observability.external"
 
-    def run_enable_plans(
-        self, deployment: Deployment, config: FeatureConfig, show_hints: bool
-    ):
+    def _deploy(
+        self,
+        deployment: Deployment,
+        config: FeatureConfig,
+        show_hints: bool,
+        *,
+        enabling: bool,
+    ) -> None:
         """Run the enablement plans for external."""
         jhelper = JujuHelper(deployment.juju_controller)
 
@@ -1959,6 +2025,10 @@ class ExternalObservabilityFeature(ObservabilityFeature):
             show_hints,
         )
 
+        if enabling:
+            self._resolve_offer_urls(jhelper)
+            self._record_provider(deployment)
+
         plan = []
         if self.user_manifest:
             plan.append(AddManifestStep(deployment, self.user_manifest))
@@ -1975,16 +2045,17 @@ class ExternalObservabilityFeature(ObservabilityFeature):
             ),
         ]
 
+        machine_agent = DeployObservabilityAgentStep(
+            deployment,
+            config,
+            self,
+            tfhelper_observability_agent,
+            jhelper,
+            accepted_app_status=["active", "blocked"],
+        )
         observability_agent_plan = [
             TerraformInitStep(tfhelper_observability_agent),
-            DeployObservabilityAgentStep(
-                deployment,
-                config,
-                self,
-                tfhelper_observability_agent,
-                jhelper,
-                accepted_app_status=["active", "blocked"],
-            ),
+            machine_agent,
         ]
 
         hardware_observer_plan = [
@@ -2005,37 +2076,28 @@ class ExternalObservabilityFeature(ObservabilityFeature):
         run_plan(observability_agent_plan, console, show_hints)
         run_plan(hardware_observer_plan, console, show_hints)
 
+        infra_agent = None
         if is_maas_deployment(deployment):
-            tfhelper_observability_agent_infra = deployment.get_tfhelper(
+            infra_helper = deployment.get_tfhelper(
                 self.tfplan_observability_agent_infra
             )
-            infra_agent_plan = [
-                TerraformInitStep(tfhelper_observability_agent_infra),
-                DeployObservabilityAgentInfraStep(
-                    deployment,
-                    self,
-                    tfhelper_observability_agent_infra,
-                    jhelper,
-                    accepted_app_status=["active", "blocked"],
-                ),
-            ]
-            run_plan(infra_agent_plan, console, show_hints)
+            infra_agent = DeployObservabilityAgentInfraStep(
+                deployment,
+                self,
+                infra_helper,
+                jhelper,
+                accepted_app_status=["active", "blocked"],
+            )
+            run_plan(
+                [TerraformInitStep(infra_helper), infra_agent], console, show_hints
+            )
 
         run_plan(observability_integrations_plan, console, show_hints)
 
-        run_plan(
-            [
-                TerraformInitStep(deployment.get_tfhelper("microovn-plan")),
-                WaitForFeatureReadyStep(
-                    jhelper,
-                    lambda: self._readiness_requirements(deployment, jhelper),
-                    OBSERVABILITY_READINESS_TIMEOUT,
-                ),
-            ],
-            console,
-            show_hints,
-        )
-        click.echo("Observability enabled.")
+        if enabling:
+            self._wait_until_ready(
+                deployment, jhelper, machine_agent, infra_agent, show_hints
+            )
 
     def run_disable_plans(self, deployment: Deployment, show_hints: bool):
         """Run the disablement plans for external."""
@@ -2124,7 +2186,53 @@ class ExternalObservabilityFeature(ObservabilityFeature):
 
         run_plan(grafana_agent_plan, console, show_hints)
 
-        click.echo("Observability disabled.")
+    def _resolve_offer_urls(self, jhelper: JujuHelper) -> None:
+        """Resolve Juju's owner-less offer syntax before persisting provider intent."""
+        for attribute in (
+            "grafana_offer_url",
+            "prometheus_offer_url",
+            "loki_offer_url",
+        ):
+            url = getattr(self, attribute)
+            controller, _, path = url.partition(":")
+            offer, separator, endpoint = path.partition(":")
+            model, dot, name = offer.rpartition(".")
+            owner, slash, model_name = model.partition("/")
+            if (
+                not (controller and owner and dot and name)
+                or any(char.isspace() for char in url)
+                or (slash and (not model_name or "/" in model_name))
+                or (separator and (not endpoint or any(c in endpoint for c in ":/.")))
+            ):
+                raise click.ClickException(
+                    "COS offers must use [owner/]model.offer[:endpoint] "
+                    "with the controller supplied separately."
+                )
+            if slash:
+                continue
+            try:
+                local_model = jhelper.get_model_name_with_owner(OPENSTACK_MODEL)
+                offers = jhelper.cli(
+                    "show-offer",
+                    "--model",
+                    f"{jhelper.controller}:{local_model}",
+                    f"{controller}:{offer}",
+                    include_controller=False,
+                )
+            except (CLIError, JujuException) as exc:
+                raise click.ClickException(
+                    f"Unable to resolve COS offer {offer!r}: {exc}"
+                ) from exc
+            if not isinstance(offers, dict) or len(offers) != 1:
+                raise click.ClickException(
+                    f"Unable to resolve COS offer {offer!r} to one URL."
+                )
+            resolved = next(iter(offers)).removeprefix(f"{controller}:")
+            if "/" not in resolved or ":" in resolved:
+                raise click.ClickException(
+                    f"Juju returned an invalid URL for COS offer {offer!r}."
+                )
+            setattr(self, attribute, f"{controller}:{resolved}{separator}{endpoint}")
 
     @click.command()
     @click.argument(

@@ -174,42 +174,43 @@ def application_scale(app: jubilant.statustypes.AppStatus) -> int | None:
 
 @dataclasses.dataclass
 class ApplicationReadiness:
-    """Required workload, agent, placement and integration state of an app.
-
-    A zero-unit application must explicitly set ``units=0``. Subordinate
-    coverage is expressed per principal application and machine, since several
-    principal units on one machine can each have a subordinate unit.
-    ``workload_status_message`` restricts accepted non-active workload states
-    to known messages, without relaxing the agent requirements.
-    """
+    """Expected state of a workload changed by feature enablement."""
 
     status: Collection[str] = ("active",)
     agent_status: Collection[str] = ("idle",)
     units: int | None = None
     machines: Collection[str] | None = None
-    principals: dict[str, Collection[str]] = dataclasses.field(default_factory=dict)
+    principals: dict[str, int] = dataclasses.field(default_factory=dict)
     relations: dict[str, set[str]] = dataclasses.field(default_factory=dict)
-    workload_status_message: Collection[str] | None = None
+    offer_relations: dict[str, str] = dataclasses.field(default_factory=dict)
 
     def pending(self, model_status: "jubilant.Status", app: str) -> list[str]:
         """Describe missing coverage or unsatisfied status without relation data."""
         application = model_status.apps.get(app)
         if application is None:
             return [f"{app}: application missing"]
+        if application.app_status.current == "failed":
+            return [f"{app}: status unavailable"]
         try:
             units = model_status.get_units(app)
         except KeyError:
             return [f"{app}: principal application missing"]
+
         pending = []
         expected = self.units
         if self.machines is not None:
-            expected = len(self.machines)
-            actual = {u.machine for u in units.values()}
-            if actual != set(self.machines):
+            expected_machines = set(self.machines)
+            expected = len(expected_machines)
+            actual = {unit.machine for unit in units.values()}
+            if actual != expected_machines:
                 pending.append(
-                    f"{app}: expected machines {sorted(self.machines)}, "
+                    f"{app}: expected machines {sorted(expected_machines)}, "
                     f"observed {sorted(actual)}"
                 )
+        elif expected is None and model_status.model.type == "caas":
+            # Feature-owned Kubernetes workloads must have at least one unit.
+            expected = application.scale or 1
+
         if (expected is not None and len(units) != expected) or (
             expected is None and not units
         ):
@@ -217,14 +218,18 @@ class ApplicationReadiness:
                 f"{app}: expected {expected if expected is not None else 'at least 1'} "
                 f"units, observed {len(units)}"
             )
+        elif expected == 0 and not self.principals:
+            # A zero-scale application still needs its requested relations.
+            return self._pending_relations(model_status, app)
+
         pending.extend(self._pending_principals(model_status, app))
-        if not self._has_expected_workload_status(application.app_status):
+        if application.app_status.current not in self.status:
             pending.append(
                 f"{app}: workload {application.app_status.current!r} "
                 f"({application.app_status.message})"
             )
         for name, unit in units.items():
-            if not self._has_expected_workload_status(unit.workload_status):
+            if unit.workload_status.current not in self.status:
                 pending.append(
                     f"{name}: workload {unit.workload_status.current!r} "
                     f"({unit.workload_status.message})"
@@ -234,57 +239,73 @@ class ApplicationReadiness:
                     f"{name}: agent {unit.juju_status.current!r} "
                     f"({unit.juju_status.message})"
                 )
-        for endpoint, related_apps in self.relations.items():
-            actual_related = {
-                relation.related_app
-                for relation in application.relations.get(endpoint, [])
-            }
-            for related in sorted(related_apps - actual_related):
-                pending.append(f"{app}:{endpoint}: relation to {related} missing")
+        pending.extend(self._pending_relations(model_status, app))
         return pending
 
-    def _has_expected_workload_status(
-        self, workload: "jubilant.statustypes.StatusInfo"
-    ) -> bool:
-        """Restrict non-active states to known messages when a policy is supplied."""
-        return workload.current in self.status and (
-            self.workload_status_message is None
-            or workload.current == "active"
-            or workload.message in self.workload_status_message
-        )
+    def _pending_relations(
+        self, model_status: "jubilant.Status", app: str
+    ) -> list[str]:
+        relations = model_status.apps[app].relations
+        pending = []
+        for endpoint, peers in self.relations.items():
+            observed = {
+                relation.related_app for relation in relations.get(endpoint, [])
+            }
+            for peer in sorted(peers - observed):
+                pending.append(f"{app}:{endpoint}: relation to {peer} missing")
+
+        controller_prefix = f"{model_status.model.controller}:"
+        for endpoint, offer in self.offer_relations.items():
+            # Canonical offers include the owner before the slash. An endpoint
+            # suffix can only appear after that slash.
+            _, _, model_offer = offer.partition("/")
+            remote_endpoint = ""
+            if ":" in model_offer:
+                offer, _, remote_endpoint = offer.rpartition(":")
+            expected = offer.removeprefix(controller_prefix)
+            for relation in relations.get(endpoint, []):
+                remote = model_status.app_endpoints.get(relation.related_app)
+                if (
+                    remote is None
+                    or remote.url.removeprefix(controller_prefix) != expected
+                ):
+                    continue
+                if not remote_endpoint or app in remote.relations.get(
+                    remote_endpoint, []
+                ):
+                    break
+            else:
+                pending.append(
+                    f"{app}:{endpoint}: relation to the configured offer missing"
+                )
+        return pending
 
     def _pending_principals(
         self, model_status: "jubilant.Status", app: str
     ) -> list[str]:
-        """Check one attachment for each intended principal and machine."""
+        """Check attachments under each live unit and detect missing principals."""
         pending = []
-        for principal, machines in self.principals.items():
+        for principal, minimum in self.principals.items():
             principal_app = model_status.apps.get(principal)
-            if machines and principal not in model_status.apps[app].subordinate_to:
+            if principal_app is None or principal_app.app_status.current == "failed":
+                pending.append(f"{app}: principal {principal} unavailable")
+                continue
+            if len(principal_app.units) < minimum:
+                pending.append(f"{app}: expected at least {minimum} {principal} units")
+            if (
+                principal_app.units
+                and principal not in model_status.apps[app].subordinate_to
+            ):
                 pending.append(f"{app}: principal {principal} not registered")
-            for machine in machines:
-                placements = (
-                    []
-                    if principal_app is None
-                    else [
-                        (name, unit)
-                        for name, unit in principal_app.units.items()
-                        if unit.machine == machine
-                    ]
+            for name, unit in principal_app.units.items():
+                attachments = sum(
+                    sub.startswith(f"{app}/") for sub in unit.subordinates
                 )
-                if len(placements) != 1:
+                if attachments != 1:
                     pending.append(
-                        f"{app}: expected one {principal} unit on machine {machine}"
+                        f"{app}: expected one subordinate under {name}, "
+                        f"observed {attachments}"
                     )
-                for name, unit in placements:
-                    attachments = [
-                        sub for sub in unit.subordinates if sub.startswith(f"{app}/")
-                    ]
-                    if len(attachments) != 1:
-                        pending.append(
-                            f"{app}: expected one subordinate under {name}, "
-                            f"observed {len(attachments)}"
-                        )
         return pending
 
 
@@ -383,6 +404,7 @@ class JujuHelper:
             raise ValueError("Controller cannot be None")
         self.controller: str = controller.name
         self._juju = jubilant.Juju()
+        self._readiness_model_names: dict[str, str] = {}
 
     def cli(
         self,
@@ -1590,7 +1612,7 @@ class JujuHelper:
         queue: queue.Queue | None = None,
         overlay: dict[str, ApplicationStatusOverlay] | None = None,
     ) -> None:
-        """Wait for application workloads to reach active status.
+        """Wait for all agents in model to reach idle status.
 
         :model: Name of the model to wait for readiness
         :apps: Name of the appplication to wait for, if None, wait for all apps
@@ -1619,7 +1641,6 @@ class JujuHelper:
         expected_agent_status: Collection[str] | None = None,
         expected_workload_status_message: Collection[str] | None = None,
         allow_zero_scale: bool = False,
-        resolved_units: Mapping[str, "jubilant.statustypes.UnitStatus"] | None = None,
     ):
         """Check if the desired status is achieved for the given application.
 
@@ -1632,9 +1653,8 @@ class JujuHelper:
             zero is considered settled once it has no units. Only for
             Kubernetes models, where scale is the desired unit count. Ignored
             when specific units are requested.
-        :resolved_units: Units resolved from the full model for subordinate agents.
         """
-        units = application_status.units if resolved_units is None else resolved_units
+        units = application_status.units
         if (
             allow_zero_scale
             and not unit_list
@@ -1645,6 +1665,7 @@ class JujuHelper:
             return not units
 
         app_status: set[str] = set()
+        agent_status: set[str] = set()
         workload_status_message: set[str] = set()
         # Application is a subordinate, collect status from app instead of units
         # as units is empty dictionary.
@@ -1657,6 +1678,8 @@ class JujuHelper:
                         app_status.add(unit.workload_status.current)
                     if unit.workload_status.message:
                         workload_status_message.add(unit.workload_status.message)
+                    if unit.juju_status.current:
+                        agent_status.add(unit.juju_status.current)
 
         if len(unit_list) == 0:
             # scale is 0 on machine models
@@ -1672,15 +1695,9 @@ class JujuHelper:
         has_expected_app_status = len(app_status) > 0 and app_status.issubset(
             expected_status
         )
-        selected_units = [
-            unit for name, unit in units.items() if not unit_list or name in unit_list
-        ]
-        has_expected_agent_status = expected_agent_status is None or (
-            bool(selected_units)
-            and all(
-                unit.juju_status.current in expected_agent_status
-                for unit in selected_units
-            )
+        has_expected_agent_status = (
+            expected_agent_status is None
+            or agent_status.issubset(expected_agent_status)
         )
         has_expected_workload_status_message = (
             expected_workload_status_message is None
@@ -1794,23 +1811,13 @@ class JujuHelper:
                 expected_workload_status_message,
                 allow_zero_scale,
             ) in app_params.items():
-                application = status.apps.get(app)
-                try:
-                    resolved_units = (
-                        status.get_units(app)
-                        if expected_agent_status is not None
-                        else None
-                    )
-                except KeyError:
-                    resolved_units = {}
-                if application is not None and JujuHelper._is_desired_status_achieved(
-                    application,
+                if JujuHelper._is_desired_status_achieved(
+                    status.apps[app],
                     unit_list,
                     expected_status,
                     expected_agent_status,
                     expected_workload_status_message,
                     allow_zero_scale and k8s_model,
-                    resolved_units=resolved_units,
                 ):
                     if queue is not None:
                         queue.put_nowait((STATUS_READY, app))
@@ -1932,6 +1939,63 @@ class JujuHelper:
                     f"units: {units or 'status unknown'}"
                 ) from e
 
+    def _readiness_cli(self, args: list[str], timeout: float) -> dict:
+        """Run one bounded Juju JSON command without logging its payload."""
+        try:
+            process = subprocess.run(
+                [self._juju.cli_binary, *args, "--format", "json"],
+                check=True,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise JujuException(f"{args[0]} request timed out") from exc
+        except subprocess.CalledProcessError as exc:
+            raise JujuException(
+                exc.stderr.strip() or f"{args[0]} request failed"
+            ) from exc
+        try:
+            result = json.loads(process.stdout)
+        except ValueError as exc:
+            raise JujuException(f"invalid Juju {args[0]} response") from exc
+        if not isinstance(result, dict):
+            raise JujuException(f"invalid Juju {args[0]} response")
+        return result
+
+    def _readiness_status(self, model: str, timeout: float) -> "jubilant.Status":
+        """Resolve the model owner and sample status within the same deadline."""
+        deadline = time.monotonic() + timeout
+        if "/" not in model and model not in self._readiness_model_names:
+            args = ["models", "--all"]
+            if self.controller:
+                args.extend(["--controller", self.controller])
+            listing = self._readiness_cli(args, timeout)
+            for entry in listing.get("models") or []:
+                if not isinstance(entry, dict):
+                    continue
+                name = entry.get("name")
+                if isinstance(name, str) and model in (
+                    entry.get("short-name"),
+                    entry.get("model-uuid"),
+                ):
+                    self._readiness_model_names[model] = name
+                    break
+            else:
+                raise JujuException(f"model {model!r} not found")
+
+        model = self._readiness_model_names.get(model, model)
+        model_ref = f"{self.controller}:{model}" if self.controller else model
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise JujuException("status request timed out")
+        result = self._readiness_cli(["status", "--model", model_ref], remaining)
+        try:
+            # Use Jubilant's private parser for the same payload as status().
+            return jubilant.Status._from_dict(result)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise JujuException("invalid Juju status response") from exc
+
     def wait_until_models_ready(
         self,
         requirements: dict[str, dict[str, ApplicationReadiness]],
@@ -1940,9 +2004,7 @@ class JujuHelper:
     ) -> None:
         """Wait for three complete passing rounds with stable unit membership.
 
-        Models are sampled sequentially because ``_model`` changes the shared
-        client's model. The polling budget is shared across models; existing
-        status CLI calls and their retries can overrun that budget.
+        All status requests and sleeps use the same polling budget.
         """
         if not requirements or any(not apps for apps in requirements.values()):
             raise ValueError("No application readiness targets supplied")
@@ -1955,15 +2017,14 @@ class JujuHelper:
             pending = []
             membership: list[tuple[str, str, str, str]] = []
             for model, apps in requirements.items():
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     pending.append(f"{model}: readiness budget exhausted")
                     break
                 try:
-                    status = self.get_model_status(model)
-                except (JujuException, jubilant.CLIError) as exc:
-                    pending.append(
-                        f"{model}: status unavailable ({type(exc).__name__})"
-                    )
+                    status = self._readiness_status(model, min(30, remaining))
+                except JujuException as exc:
+                    pending.append(f"{model}: status unavailable ({exc})")
                     continue
                 for app, requirement in apps.items():
                     pending.extend(
@@ -1992,8 +2053,13 @@ class JujuHelper:
                     )
             else:
                 successes = successes + 1 if fingerprint == previous_membership else 1
-                if successes >= 3 and time.monotonic() < deadline:
-                    return
+                if successes >= 3:
+                    if time.monotonic() < deadline:
+                        return
+                    pending.append("readiness budget exhausted during the final round")
+                    break
+                if progress is not None:
+                    progress(f"Confirming feature readiness ({successes}/3)")
             previous_membership = fingerprint
             remaining = deadline - time.monotonic()
             if remaining > 0:
