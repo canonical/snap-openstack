@@ -1919,3 +1919,56 @@ def test_wait_subordinate_units_status_timeout(jhelper: jujulib.JujuHelper, juju
 
     assert "ubuntu-pro/1 (active: Attached (esm-infra))" in str(exc.value)
     assert "ubuntu-pro/0" not in str(exc.value)
+
+
+class TestDeploySubordinate:
+    """Deploy goes through jubilant's real argument building."""
+
+    @pytest.fixture
+    def juju(self):
+        juju = jubilant.Juju()
+        juju.cli = MagicMock(return_value="")
+        return juju
+
+    @pytest.fixture
+    def helper(self, juju):
+        helper = jujulib.JujuHelper.__new__(jujulib.JujuHelper)
+        helper.controller = "test"
+        helper._juju = juju
+        helper.models = Mock(
+            return_value=[
+                {"short-name": "infra", "name": "admin/infra", "model-uuid": "u1"}
+            ]
+        )
+        return helper
+
+    def test_subordinate_sends_no_units_or_placement(self, helper, juju):
+        helper.deploy(
+            "chrony-client",
+            "chrony-client",
+            "infra",
+            channel="latest/stable",
+            base="ubuntu@24.04",
+            subordinate=True,
+        )
+
+        args = juju.cli.call_args.args
+        assert args[:3] == ("deploy", "chrony-client", "chrony-client")
+        assert "--num-units" not in args
+        assert "-n" not in args
+        assert "--to" not in args
+
+    def test_principal_still_sends_units(self, helper, juju):
+        helper.deploy("app", "charm", "infra", num_units=3, to=["0", "1", "2"])
+
+        args = juju.cli.call_args.args
+        assert args[args.index("--num-units") + 1] == "3"
+        assert args[args.index("--to") + 1] == "0,1,2"
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"num_units": 0}, {"num_units": 2}, {"to": ["0"]}]
+    )
+    def test_subordinate_rejects_units_or_placement(self, helper, juju, kwargs):
+        with pytest.raises(ValueError):
+            helper.deploy("sub", "sub", "infra", subordinate=True, **kwargs)
+        juju.cli.assert_not_called()

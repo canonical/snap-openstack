@@ -590,8 +590,26 @@ class JujuHelper:
         to: list[str] | None = None,
         config: dict | None = None,
         base: str = JUJU_BASE,
+        *,
+        subordinate: bool = False,
     ):
-        """Deploy an application."""
+        """Deploy an application.
+
+        :subordinate: Deploy a subordinate charm. Juju creates its units when it
+            is integrated with a principal, and rejects any unit count or
+            placement for it: ``--num-units 0`` fails with "must be a positive
+            integer", and any explicit ``--num-units``/``--to`` fails with
+            "cannot use --num-units or --to with subordinate application". The
+            deploy command is therefore sent with neither flag.
+        """
+        if subordinate:
+            if to or num_units != 1:
+                raise ValueError(
+                    f"Subordinate application {name!r} cannot be deployed with"
+                    " units or placement"
+                )
+            # jubilant only emits --num-units when the value is not 1.
+            num_units = 1
         with self._model(model) as juju:
             juju.deploy(
                 charm,

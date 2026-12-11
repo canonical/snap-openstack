@@ -155,7 +155,7 @@ class DeployChronyClientInfraStep(BaseStep):
             if principal_base
             else versions.JUJU_BASE
         )
-        # Subordinate: no units, no placement.
+        # Subordinate: Juju adds units through the juju-info relation.
         self.jhelper.deploy(
             APPLICATION,
             APPLICATION,
@@ -164,6 +164,7 @@ class DeployChronyClientInfraStep(BaseStep):
             revision=revision,
             config=config or None,
             base=base,
+            subordinate=True,
         )
 
     def _ensure_relation(self, context: StepContext) -> None:
