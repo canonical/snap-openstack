@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from sunbeam import versions
-from sunbeam.core.common import ResultType
+from sunbeam.core.common import Result, ResultType
 from sunbeam.core.juju import (
     ApplicationNotFoundException,
     JujuException,
@@ -15,6 +15,7 @@ from sunbeam.core.juju import (
 from sunbeam.core.manifest import CharmManifest
 from sunbeam.steps.chrony import (
     APPLICATION,
+    CHRONY_CLIENT_APP_TIMEOUT,
     DeployChronyClientInfraStep,
     chrony_client_config,
     ntp_servers_to_sources,
@@ -94,6 +95,72 @@ class TestDeploySunbeamMachineChronyTfvars:
         assert tfvars["charm_chrony_client_config"] == {
             "sources": "ntp://ntp1.example.com"
         }
+
+
+class TestDeploySunbeamMachineWaitsForChrony:
+    """sunbeam-machine reports success only once chrony-client is active."""
+
+    @pytest.fixture
+    def jhelper(self):
+        jhelper = Mock()
+        jhelper.get_application.return_value = Mock(units={"sunbeam-machine/0": Mock()})
+        return jhelper
+
+    @pytest.fixture
+    def base_run(self, mocker):
+        return mocker.patch(
+            "sunbeam.core.steps.DeployMachineApplicationStep.run",
+            return_value=Result(ResultType.COMPLETED),
+        )
+
+    def _step(self, jhelper):
+        return DeploySunbeamMachineApplicationStep(
+            MagicMock(), Mock(), Mock(), jhelper, _manifest(), "openstack-machines"
+        )
+
+    def test_waits_for_chrony_client_active(self, jhelper, base_run, step_context):
+        result = self._step(jhelper).run(step_context)
+
+        assert result.result_type == ResultType.COMPLETED
+        jhelper.wait_application_ready.assert_called_once_with(
+            APPLICATION,
+            "openstack-machines",
+            accepted_status=["active"],
+            timeout=CHRONY_CLIENT_APP_TIMEOUT,
+        )
+
+    def test_chrony_client_not_ready_fails(self, jhelper, base_run, step_context):
+        jhelper.wait_application_ready.side_effect = TimeoutError("timed out")
+
+        result = self._step(jhelper).run(step_context)
+
+        assert result.result_type == ResultType.FAILED
+        assert "chrony-client is not ready" in result.message
+
+    def test_no_principal_units_skips_wait(self, jhelper, base_run, step_context):
+        jhelper.get_application.return_value = Mock(units={})
+
+        result = self._step(jhelper).run(step_context)
+
+        assert result.result_type == ResultType.COMPLETED
+        jhelper.wait_application_ready.assert_not_called()
+
+    def test_base_failure_skips_wait(self, jhelper, base_run, step_context):
+        base_run.return_value = Result(ResultType.FAILED, "terraform failed")
+
+        result = self._step(jhelper).run(step_context)
+
+        assert result.result_type == ResultType.FAILED
+        assert result.message == "terraform failed"
+        jhelper.get_application.assert_not_called()
+        jhelper.wait_application_ready.assert_not_called()
+
+    def test_wait_disabled_skips_wait(self, jhelper, base_run, step_context):
+        step = self._step(jhelper)
+        step.wait_for_readiness = False
+
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+        jhelper.wait_application_ready.assert_not_called()
 
 
 class TestDeployChronyClientInfraStep:
