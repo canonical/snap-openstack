@@ -141,6 +141,7 @@ class TestDeployChronyClientInfraStep:
             revision=None,
             config=None,
             base="ubuntu@26.04",
+            subordinate=True,
         )
         jhelper.integrate.assert_called_once_with(
             INFRA_MODEL, APPLICATION, "sunbeam-clusterd", "juju-info"
@@ -150,6 +151,16 @@ class TestDeployChronyClientInfraStep:
             APPLICATION, INFRA_MODEL, ["sources"]
         )
         jhelper.wait_application_ready.assert_called_once()
+
+    def test_run_deploys_subordinate_without_units(self, jhelper, step_context):
+        """Regression: chrony-client must be deployed with no units/placement."""
+        step = DeployChronyClientInfraStep(jhelper, _manifest(), INFRA_MODEL)
+
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+        kwargs = jhelper.deploy.call_args.kwargs
+        assert kwargs["subordinate"] is True
+        assert "num_units" not in kwargs
+        assert "to" not in kwargs
 
     def test_run_fresh_deploy_with_override(self, jhelper, step_context):
         manifest = _manifest(
@@ -167,6 +178,7 @@ class TestDeployChronyClientInfraStep:
             revision=150,
             config={"sources": "ntp://ntp1.example.com"},
             base="ubuntu@26.04",
+            subordinate=True,
         )
         jhelper.set_app_config.assert_called_once_with(
             APPLICATION, INFRA_MODEL, {"sources": "ntp://ntp1.example.com"}
