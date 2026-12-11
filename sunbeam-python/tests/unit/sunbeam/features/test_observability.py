@@ -21,6 +21,11 @@ from sunbeam.features.observability import feature as observability_feature
 @pytest.fixture()
 def observabilityfeature():
     with patch("sunbeam.features.observability.feature.ObservabilityFeature") as p:
+        p.external_offer_relations.side_effect = lambda: {
+            "grafana-dashboards-provider": p.grafana_offer_url,
+            "send-remote-write": p.prometheus_offer_url,
+            "send-loki-logs": p.loki_offer_url,
+        }
         yield p
 
 
@@ -224,6 +229,13 @@ class TestRemoveObservabilityStackStep:
         )
         result = step.run(step_context)
 
+        tfhelper.update_tfvars.assert_called_once_with(
+            deployment.get_client(),
+            observabilityfeature.manifest,
+            tfvar_config=observability_feature.COS_CONFIG_KEY,
+            override_tfvars={"model": step.model, "cloud": step.cloud},
+            persist=False,
+        )
         tfhelper.destroy.assert_called_once()
         jhelper.wait_model_gone.assert_called_once()
         assert result.result_type == ResultType.COMPLETED
@@ -448,14 +460,23 @@ class TestDeployObservabilityAgentStep:
         self, deployment, tfhelper, jhelper, observabilityfeature, step_context
     ):
         jhelper.get_model_status.return_value.apps = {
-            "sunbeam-machine": Mock(base=FormattedBase(name="ubuntu", channel="24.04")),
-            "microovn": Mock(),
-            "microovn-arm64": Mock(),
-            "openstack-network-agents": Mock(charm_name="openstack-network-agents"),
+            "sunbeam-machine": Mock(
+                base=FormattedBase(name="ubuntu", channel="24.04"),
+                subordinate_to=[],
+                units={"sunbeam-machine/0": Mock()},
+            ),
+            "microovn": Mock(subordinate_to=[], units={}),
+            "microovn-arm64": Mock(
+                subordinate_to=[], units={"microovn-arm64/0": Mock()}
+            ),
+            "openstack-network-agents": Mock(
+                charm_name="openstack-network-agents", subordinate_to=[]
+            ),
             "openstack-network-agents-arm64": Mock(
-                charm_name="openstack-network-agents"
+                charm_name="openstack-network-agents", subordinate_to=[]
             ),
             "legacy-agents": Mock(charm_name="openstack-network-agents"),
+            "openstack-hypervisor": Mock(subordinate_to=["sunbeam-machine"]),
         }
         jhelper.get_application_endpoints.return_value = {
             "openstack-network-agents": {"cos-agent", "juju-info"},
@@ -479,6 +500,11 @@ class TestDeployObservabilityAgentStep:
             "openstack-network-agents",
             "openstack-network-agents-arm64",
         ]
+        assert step.principal_units == {
+            "sunbeam-machine": 1,
+            "microovn": 0,
+            "microovn-arm64": 1,
+        }
 
     def test_run_excludes_microovn_when_absent(
         self, deployment, tfhelper, jhelper, observabilityfeature, step_context
@@ -667,7 +693,10 @@ class TestDeployObservabilityAgentInfraStep:
         """
         deployment.infra_model = "openstack-infra"
         jhelper.get_model_status.return_value.apps = {
-            "sunbeam-clusterd": Mock(base=FormattedBase(name="ubuntu", channel="26.04"))
+            "sunbeam-clusterd": Mock(
+                base=FormattedBase(name="ubuntu", channel="26.04"),
+                units={"sunbeam-clusterd/0": Mock(), "sunbeam-clusterd/1": Mock()},
+            )
         }
         step = observability_feature.DeployObservabilityAgentInfraStep(
             deployment, observabilityfeature, tfhelper, jhelper
@@ -682,6 +711,7 @@ class TestDeployObservabilityAgentInfraStep:
             observability_feature.SUNBEAM_CLUSTERD_APP
         ]
         assert "opentelemetry-collector-config" not in override_tfvars
+        assert step.principal_units == 2
 
     @pytest.mark.parametrize("principal_exists", [False, True])
     def test_run_fails_without_infra_principal_base(
@@ -1237,9 +1267,16 @@ class TestExternalObservabilityEnablePlans:
 
     def _run_enable_plans(self, feature, deployment, run_plan_obs, is_maas):
         feature._manifest = Mock()
-        with patch(
-            "sunbeam.features.observability.feature.is_maas_deployment",
-            return_value=is_maas,
+        feature.grafana_offer_url = "external:owner/cos.dashboards"
+        feature.prometheus_offer_url = "external:owner/cos.prometheus"
+        feature.loki_offer_url = "external:owner/cos.loki"
+        with (
+            patch(
+                "sunbeam.features.observability.feature.is_maas_deployment",
+                return_value=is_maas,
+            ),
+            patch.object(feature, "_read_provider_config", return_value={}),
+            patch("sunbeam.features.observability.feature.update_config"),
         ):
             feature.run_enable_plans(deployment, Mock(), False)
 
@@ -1659,3 +1696,481 @@ class TestTerraformChannelDefaults:
             self._channel_default(tf_file, "hardware-observer-channel")
             == observability_feature.HARDWARE_OBSERVER_CHANNEL
         )
+
+
+@pytest.fixture
+def cos_offer_urls():
+    return {
+        "grafana-dashboard-offer-url": "owner/cos.dashboards",
+        "receive-remote-write-offer-url": "owner/cos.prometheus",
+        "logging-offer-url": "owner/cos.loki",
+    }
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("maas", [False, True])
+def test_final_readiness_scope(
+    deployment, jhelper, mocker, cos_offer_urls, external, maas
+):
+    feature = (
+        observability_feature.ExternalObservabilityFeature()
+        if external
+        else observability_feature.EmbeddedObservabilityFeature()
+    )
+    feature.grafana_offer_url = "external:owner/cos.dashboards"
+    feature.prometheus_offer_url = "external:owner/cos.prometheus"
+    feature.loki_offer_url = "external:owner/cos.loki"
+    mocker.patch.object(feature, "get_cos_offer_urls", return_value=cos_offer_urls)
+    runner = mocker.patch("sunbeam.features.observability.feature.run_plan")
+    deployment.openstack_machines_model = "machines"
+    machine_agent = Mock(
+        integration_apps=["microovn", "microovn-arm64", "openstack-network-agents"],
+        principal_units={"sunbeam-machine": 3, "microovn": 0, "microovn-arm64": 2},
+    )
+    infra_agent = Mock(model="infra", principal_units=2) if maas else None
+
+    feature._wait_until_ready(deployment, jhelper, machine_agent, infra_agent, False)
+
+    [step] = runner.call_args.args[0]
+    requirements = step.requirements
+    assert set(requirements) == (
+        {"openstack", "machines"}
+        | ({"infra"} if maas else set())
+        | ({"observability"} if not external else set())
+    )
+    assert set(requirements["openstack"]) == {
+        "opentelemetry-collector",
+        "opentelemetry-collector-infra",
+    }
+    collector = requirements["machines"]["opentelemetry-collector"]
+    assert collector.principals == {
+        "sunbeam-machine": 3,
+        "microovn": 0,
+        "microovn-arm64": 2,
+    }
+    assert collector.relations["cos-agent"] == {
+        "microovn",
+        "microovn-arm64",
+        "openstack-network-agents",
+        "hardware-observer",
+    }
+    assert collector.offer_relations == {
+        "grafana-dashboards-provider": f"{'external:' if external else ''}owner/cos.dashboards",
+        "send-remote-write": f"{'external:' if external else ''}owner/cos.prometheus",
+        "send-loki-logs": f"{'external:' if external else ''}owner/cos.loki",
+    }
+    assert requirements["openstack"][
+        "opentelemetry-collector-infra"
+    ].offer_relations == (collector.offer_relations)
+    hardware = requirements["machines"]["hardware-observer"]
+    assert hardware.status == ("active", "blocked")
+    assert hardware.principals == {"sunbeam-machine": 3}
+    if maas:
+        assert requirements["infra"]["opentelemetry-collector"].principals == {
+            "sunbeam-clusterd": 2,
+        }
+    deployment.get_tfhelper.assert_not_called()
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_observability_final_gate_failure_reaches_cli(
+    deployment, mocker, cos_offer_urls, external
+):
+    from click.testing import CliRunner
+
+    from sunbeam.core.common import run_plan
+    from sunbeam.core.manifest import FeatureConfig
+
+    feature_type = (
+        observability_feature.ExternalObservabilityFeature
+        if external
+        else observability_feature.EmbeddedObservabilityFeature
+    )
+    feature = feature_type()
+    feature._manifest = Mock()
+    mocker.patch.object(feature, "pre_enable")
+    post_enable = mocker.patch.object(feature, "post_enable")
+    update_feature_info = mocker.patch.object(feature, "update_feature_info")
+    feature.grafana_offer_url = "external:owner/cos.dashboards"
+    feature.prometheus_offer_url = "external:owner/cos.prometheus"
+    feature.loki_offer_url = "external:owner/cos.loki"
+    mocker.patch.object(feature, "get_cos_offer_urls", return_value=cos_offer_urls)
+    mocker.patch.object(feature, "_read_provider_config", return_value={})
+    record = mocker.patch("sunbeam.features.observability.feature.update_config")
+    deployment.openstack_machines_model = "machines"
+    helper = mocker.patch(
+        "sunbeam.features.observability.feature.JujuHelper"
+    ).return_value
+    helper.wait_until_models_ready.side_effect = TimeoutError(
+        "hardware-observer/2: agent executing"
+    )
+    mocker.patch(
+        "sunbeam.features.observability.feature.is_maas_deployment", return_value=False
+    )
+
+    def run_final_only(plan, console, show_hints):
+        final = [
+            step
+            for step in plan
+            if isinstance(step, observability_feature.WaitForFeatureReadyStep)
+        ]
+        if final:
+            return run_plan(final, console, show_hints)
+        return {}
+
+    mocker.patch(
+        "sunbeam.features.observability.feature.run_plan", side_effect=run_final_only
+    )
+
+    @click.command()
+    def enable():
+        feature.enable_feature(deployment, FeatureConfig(), False)
+
+    result = CliRunner().invoke(enable)
+    assert result.exit_code == 1
+    assert "hardware-observer/2: agent executing" in result.output
+    assert "Observability enabled" not in result.output
+    post_enable.assert_not_called()
+    update_feature_info.assert_not_called()
+    helper.wait_until_models_ready.assert_called_once()
+    record.assert_called_once()
+    assert record.call_args.args[2]["provider"] == feature.get_provider_type().name
+    cluster = deployment.get_client.return_value.cluster
+    cluster.unlock_terraform_plan.assert_called_once_with(
+        *cluster.lock_terraform_plan.call_args.args
+    )
+    assert helper.wait_until_models_ready.call_args.args[1] == 7200
+
+
+@pytest.mark.parametrize(
+    "feature_type",
+    [
+        observability_feature.EmbeddedObservabilityFeature,
+        observability_feature.ExternalObservabilityFeature,
+    ],
+)
+def test_refresh_does_not_run_final_enablement_wait(deployment, mocker, feature_type):
+    feature = feature_type()
+    feature._manifest = Mock()
+    runner = mocker.patch("sunbeam.features.observability.feature.run_plan")
+    mocker.patch("sunbeam.features.observability.feature.JujuHelper")
+    mocker.patch(
+        "sunbeam.features.observability.feature.is_maas_deployment",
+        return_value=False,
+    )
+    feature.upgrade_hook(deployment)
+    assert runner.called
+    assert not any(
+        isinstance(step, observability_feature.WaitForFeatureReadyStep)
+        for call in runner.call_args_list
+        for step in call.args[0]
+    )
+
+
+@pytest.mark.parametrize("retry_enabled", [False, True])
+def test_partial_enable_reserves_provider_and_allows_cleanup(
+    deployment, mocker, cos_offer_urls, retry_enabled
+):
+    from click.testing import CliRunner
+
+    from sunbeam.core.manifest import FeatureConfig
+    from sunbeam.features.interface.v1.openstack import OpenStackControlPlaneFeature
+
+    provider = {}
+    finished = set()
+    mocker.patch.object(OpenStackControlPlaneFeature, "pre_checks")
+    mocker.patch("sunbeam.features.interface.v1.base.run_preflight_checks")
+    mocker.patch.object(OpenStackControlPlaneFeature, "check_enablement_requirements")
+    mocker.patch.object(OpenStackControlPlaneFeature, "enable_requirements")
+    mocker.patch(
+        "sunbeam.features.observability.feature.read_config",
+        side_effect=lambda *args: provider.copy(),
+    )
+
+    def write_config(client, key, value):
+        provider.clear()
+        provider.update(value)
+
+    mocker.patch(
+        "sunbeam.features.observability.feature.update_config", side_effect=write_config
+    )
+    embedded = observability_feature.EmbeddedObservabilityFeature()
+    external = observability_feature.ExternalObservabilityFeature()
+    for feature in (embedded, external):
+        feature._manifest = Mock()
+        mocker.patch.object(feature, "post_enable")
+        mocker.patch.object(
+            feature,
+            "update_feature_info",
+            side_effect=lambda client, info: finished.add(info["enabled"]),
+        )
+    mocker.patch.object(embedded, "get_cos_offer_urls", return_value=cos_offer_urls)
+    mocker.patch.object(embedded, "run_disable_plans")
+    mocker.patch(
+        "sunbeam.features.observability.feature.is_maas_deployment", return_value=False
+    )
+    should_fail = True
+
+    def run_plan(plan, *args):
+        if any(
+            isinstance(step, observability_feature.DeployObservabilityStackStep)
+            for step in plan
+        ):
+            assert provider == {"provider": "EMBEDDED"}
+        if should_fail and any(
+            isinstance(step, observability_feature.WaitForFeatureReadyStep)
+            for step in plan
+        ):
+            raise click.ClickException("collector is still busy")
+
+    mocker.patch(
+        "sunbeam.features.observability.feature.run_plan", side_effect=run_plan
+    )
+
+    @click.command()
+    @click.argument("operation")
+    def manage(operation):
+        if operation == "disable":
+            embedded.disable_feature(deployment, False)
+        elif operation == "disable-external":
+            external.disable_feature(deployment, False)
+        else:
+            feature = embedded if operation == "embedded" else external
+            feature.enable_feature(deployment, FeatureConfig(), False)
+
+    runner = CliRunner()
+    failure = runner.invoke(manage, ["embedded"])
+    assert failure.exit_code == 1, failure.output
+    assert "collector is still busy" in failure.output
+    assert "Observability enabled" not in failure.output
+    assert finished == set()
+    assert provider == {"provider": "EMBEDDED"}
+    conflict = runner.invoke(manage, ["external"])
+    assert conflict.exit_code == 1, conflict.output
+    assert "Disable that provider before switching" in conflict.output
+    wrong_disable = runner.invoke(manage, ["disable-external"])
+    assert wrong_disable.exit_code == 1, wrong_disable.output
+    assert "Disable that provider before switching" in wrong_disable.output
+    assert provider == {"provider": "EMBEDDED"}
+    assert finished == set()
+    if retry_enabled:
+        should_fail = False
+        retry = runner.invoke(manage, ["embedded"])
+        assert retry.exit_code == 0, retry.output
+        assert "Observability enabled" in retry.output
+        assert finished == {"true"}
+    disabled = runner.invoke(manage, ["disable"])
+    assert disabled.exit_code == 0, disabled.output
+    assert provider == {}
+    assert finished == ({"true", "false"} if retry_enabled else {"false"})
+
+
+@pytest.mark.parametrize(
+    "resolved", ["cos-controller:operator/cos.dashboards", "operator/cos.dashboards"]
+)
+def test_external_enable_resolves_ownerless_offer_before_deploy(
+    deployment, mocker, resolved
+):
+    from copy import copy
+
+    from click.testing import CliRunner
+
+    from sunbeam.features.interface.v1.base import ClickInstantiator
+
+    feature = observability_feature.ExternalObservabilityFeature()
+    feature._manifest = Mock()
+    mocker.patch.object(feature, "snap")
+    mocker.patch("sunbeam.features.observability.feature.run_preflight_checks")
+    mocker.patch("sunbeam.features.observability.feature.run_plan")
+    mocker.patch(
+        "sunbeam.features.observability.feature.is_maas_deployment", return_value=False
+    )
+    preflight = mocker.patch.object(feature, "pre_enable")
+    reserve = mocker.patch.object(feature, "_record_provider")
+    mocker.patch.object(feature, "_wait_until_ready")
+    mocker.patch.object(feature, "post_enable")
+    mocker.patch.object(feature, "update_feature_info")
+    juju = mocker.patch(
+        "sunbeam.features.observability.feature.JujuHelper"
+    ).return_value
+    juju.controller = "local-controller"
+    juju.get_model_name_with_owner.return_value = "admin/openstack"
+
+    def show_offer(*args, **kwargs):
+        preflight.assert_called_once()
+        reserve.assert_not_called()
+        return {resolved: {}}
+
+    juju.cli.side_effect = show_offer
+    enable_cmd = copy(feature.toggle_commands()[0])
+    enable_cmd.callback = ClickInstantiator(enable_cmd.callback, feature)
+
+    result = CliRunner().invoke(
+        enable_cmd,
+        [
+            "cos-controller",
+            "cos.dashboards:dashboard",
+            "owner/cos.prometheus",
+            "owner/cos.loki",
+        ],
+        obj=deployment,
+    )
+
+    assert result.exit_code == 0, result.exception
+    assert feature.external_offer_relations() == {
+        "grafana-dashboards-provider": "cos-controller:operator/cos.dashboards:dashboard",
+        "send-remote-write": "cos-controller:owner/cos.prometheus",
+        "send-loki-logs": "cos-controller:owner/cos.loki",
+    }
+    juju.cli.assert_called_once_with(
+        "show-offer",
+        "--model",
+        "local-controller:admin/openstack",
+        "cos-controller:cos.dashboards",
+        include_controller=False,
+    )
+    reserve.assert_called_once_with(deployment)
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        "remote:/cos.offer",
+        "remote:owner/.offer",
+        "remote:cos.offer:",
+        "remote: admin/cos.dashboards",
+        "remote:admin/cos.dashboards:dash board",
+        "cos.example.com:cos.example.com:admin/cos.dashboards",
+        "cos.example.com:cos.example.com:cos.dashboards",
+    ],
+)
+def test_invalid_offer_url_is_rejected_without_querying_juju(offer):
+    feature = observability_feature.ExternalObservabilityFeature()
+    feature.grafana_offer_url = offer
+    feature.prometheus_offer_url = "external:owner/cos.prometheus"
+    feature.loki_offer_url = "external:owner/cos.loki"
+    jhelper = Mock()
+    with pytest.raises(click.ClickException, match="COS offers must use"):
+        feature._resolve_offer_urls(jhelper)
+    jhelper.cli.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "step_type",
+    [
+        observability_feature.RemoveHardwareObserverStep,
+        observability_feature.RemoveObservabilityAgentStep,
+        observability_feature.RemoveObservabilityAgentInfraStep,
+    ],
+)
+def test_partial_cleanup_supplies_required_vars_before_destroy(
+    deployment, tfhelper, jhelper, observabilityfeature, mocker, step_context, step_type
+):
+    jhelper.get_model_uuid.return_value = "machine-model-uuid"
+    observabilityfeature.set_tfvars_on_disable.return_value = {}
+    mocker.patch("sunbeam.features.observability.feature.update_config")
+
+    def destroy(*, reporter):
+        tfhelper.update_tfvars.assert_called_once_with(
+            deployment.get_client(),
+            observabilityfeature.manifest,
+            tfvar_config=step_type._CONFIG,
+            override_tfvars={"principal-application-model-uuid": "machine-model-uuid"},
+            persist=False,
+        )
+
+    tfhelper.destroy.side_effect = destroy
+    step = step_type(deployment, observabilityfeature, tfhelper, jhelper)
+    assert step.run(step_context).result_type == ResultType.COMPLETED
+    tfhelper.destroy.assert_called_once()
+
+
+def test_unlock_failure_preserves_the_operation_error(deployment, mocker):
+    mocker.patch("sunbeam.features.observability.feature.run_preflight_checks")
+    cluster = deployment.get_client.return_value.cluster
+    cluster.unlock_terraform_plan.side_effect = RuntimeError("unlock failed")
+    feature = observability_feature.EmbeddedObservabilityFeature()
+
+    with pytest.raises(click.ClickException, match="collector is busy"):
+        with feature._operation_lock(deployment):
+            raise click.ClickException("collector is busy")
+
+
+def test_operation_lock_conflict_leaves_existing_lock_in_place(deployment, mocker):
+    mocker.patch("sunbeam.features.observability.feature.run_preflight_checks")
+    cluster = deployment.get_client.return_value.cluster
+    cluster.lock_terraform_plan.side_effect = (
+        observability_feature.TerraformPlanLockConflictException("locked")
+    )
+    feature = observability_feature.EmbeddedObservabilityFeature()
+
+    with pytest.raises(click.ClickException, match="change is already in progress"):
+        with feature._operation_lock(deployment):
+            pytest.fail("operation ran without acquiring the lock")
+    cluster.unlock_terraform_plan.assert_not_called()
+
+
+def test_external_retry_rejects_changed_offer(deployment, mocker):
+    feature = observability_feature.ExternalObservabilityFeature()
+    feature.grafana_offer_url = "external:owner/cos.dashboards"
+    feature.prometheus_offer_url = "external:owner/cos.new-prometheus"
+    feature.loki_offer_url = "external:owner/cos.loki"
+    stored = feature.external_offer_relations()
+    stored["send-remote-write"] = "external:owner/cos.original-prometheus"
+    mocker.patch.object(
+        feature,
+        "_read_provider_config",
+        return_value={"provider": "EXTERNAL", "offers": stored},
+    )
+    write = mocker.patch("sunbeam.features.observability.feature.update_config")
+
+    with pytest.raises(click.ClickException, match="offers have changed"):
+        feature._record_provider(deployment)
+
+    write.assert_not_called()
+
+
+@pytest.mark.parametrize("enable", [False, True])
+@pytest.mark.parametrize("lock_missing", [False, True])
+def test_completed_operation_reports_unlock_outcome(
+    deployment, mocker, enable, lock_missing
+):
+    from click.testing import CliRunner
+
+    from sunbeam.core.manifest import FeatureConfig
+    from sunbeam.features.interface.v1.openstack import OpenStackControlPlaneFeature
+
+    mocker.patch("sunbeam.features.observability.feature.run_preflight_checks")
+    update_config = mocker.patch("sunbeam.features.observability.feature.update_config")
+    feature = observability_feature.EmbeddedObservabilityFeature()
+    completed = mocker.patch.object(
+        OpenStackControlPlaneFeature, "enable_feature" if enable else "disable_feature"
+    )
+    cluster = deployment.get_client.return_value.cluster
+    cluster.unlock_terraform_plan.side_effect = (
+        observability_feature.ConfigItemNotFoundException("Lock not found")
+        if lock_missing
+        else RuntimeError("unlock failed")
+    )
+
+    @click.command()
+    def change():
+        if enable:
+            feature.enable_feature(deployment, FeatureConfig(), False)
+        else:
+            feature.disable_feature(deployment, False)
+
+    result = CliRunner().invoke(change)
+    completed.assert_called_once()
+    if not enable:
+        update_config.assert_called_once_with(
+            deployment.get_client(), observability_feature.OBSERVABILITY_FEATURE_KEY, {}
+        )
+    if lock_missing:
+        assert result.exit_code == 0
+        assert f"Observability {'enabled' if enable else 'disabled'}." in result.output
+    else:
+        assert result.exit_code == 1
+        assert "Observability operation completed" in result.output
+        assert "sunbeam plans list" in result.output
+        assert "Could not release the operation lock" in result.output
