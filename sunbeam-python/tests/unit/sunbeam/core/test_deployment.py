@@ -13,6 +13,8 @@ import yaml
 import sunbeam.core.deployment as deployment_mod
 import sunbeam.core.manifest as manifest_mod
 import sunbeam.core.terraform as terraform_mod
+from sunbeam.clusterd.service import ManifestItemNotFoundException
+from sunbeam.core.common import ResultType
 from sunbeam.core.deployment import Deployment
 from sunbeam.versions import (
     MANIFEST_CHARM_VERSIONS,
@@ -47,7 +49,7 @@ core:
 def deployment(mocker, snap):
     mocker.patch.object(manifest_mod, "Snap", return_value=snap)
     mocker.patch.object(deployment_mod, "Snap", return_value=snap)
-    snap_config = {"deployment.risk": "stable"}
+    snap_config = {"deployment.risk": "stable", "deployment.version": "2026.2"}
     snap.config.get.side_effect = snap_config.__getitem__
     with patch("sunbeam.core.deployment.Deployment") as p:
         dep = p(name="", url="", type="")
@@ -275,6 +277,46 @@ class TestDeployment:
         deployment.parse_manifest(manifest_data)
 
         assert manifest_data == original_manifest_data
+
+    def test_stable_manifest_is_consistent_before_and_after_save(
+        self, deployment: Deployment, snap, step_context
+    ):
+        bundled_manifest = snap.paths.snap / "etc/manifests/2026.2/stable.yml"
+        bundled_manifest.parent.mkdir(parents=True)
+        bundled_manifest.write_text(
+            "core:\n"
+            "  software:\n"
+            "    charms:\n"
+            "      openstack-hypervisor:\n"
+            "        channel: 2026.2/stable\n"
+            "      role-distributor:\n"
+            "        channel: latest/stable\n"
+        )
+        client = Mock()
+        client.cluster.get_latest_manifest.side_effect = ManifestItemNotFoundException(
+            "missing"
+        )
+        deployment.get_client.side_effect = None
+        deployment.get_client.return_value = client
+
+        before_save = deployment.get_manifest()
+        step = manifest_mod.AddManifestStep(deployment)
+        assert step.is_skip(step_context).result_type == ResultType.COMPLETED
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+
+        client.cluster.get_latest_manifest.side_effect = None
+        client.cluster.get_latest_manifest.return_value = {
+            "data": client.cluster.add_manifest.call_args.kwargs["data"]
+        }
+        after_save = deployment.get_manifest()
+
+        assert before_save == after_save
+        assert after_save.core.software.charms["openstack-hypervisor"].channel == (
+            "2026.2/stable"
+        )
+        assert after_save.core.software.charms["role-distributor"].channel == (
+            "latest/stable"
+        )
 
     def test_load_on_default(self, deployment: Deployment, tmpdir):
         manifest_file = tmpdir.mkdir("manifests").join("test_manifest.yaml")

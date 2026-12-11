@@ -16,6 +16,7 @@ from sunbeam.core.juju import (
     JujuWaitException,
     LeaderNotFoundException,
 )
+from sunbeam.core.manifest import Manifest
 from sunbeam.core.progress import NoOpReporter
 from sunbeam.core.terraform import TerraformException
 from sunbeam.features.interface.v1.base import FeatureRequirement
@@ -750,7 +751,7 @@ class TestUpdateOctaviaAmphoraConfigStepRun:
         openstack_tfhelper = Mock()
         jhelper = Mock()
         step = UpdateOctaviaAmphoraConfigStep(
-            deployment, openstack_tfhelper, jhelper, None
+            deployment, openstack_tfhelper, jhelper, Manifest()
         )
         step._stored = dict(stored_variables)
         return step, openstack_tfhelper, jhelper
@@ -856,6 +857,26 @@ class TestUpdateOctaviaAmphoraConfigStepRun:
             "override_tfvars"
         ]
         assert override["octavia-to-tls-provider"] == "manual-tls-certificates"
+
+    def test_amphora_uses_manual_tls_channel_from_manifest(self):
+        step, openstack_tf, _ = self._make_step(ALL_VARIABLES)
+        step.manifest = Manifest.model_validate(
+            {
+                "features": {
+                    "loadbalancer": {
+                        "software": {
+                            "charms": {"manual-tls-certificates": {"channel": "1/beta"}}
+                        }
+                    }
+                }
+            }
+        )
+
+        assert self._run(step).result_type == ResultType.COMPLETED
+        override = openstack_tf.update_tfvars_and_apply_tf.call_args.kwargs[
+            "override_tfvars"
+        ]
+        assert override["manual-tls-certificates-channel"] == "1/beta"
 
     def test_tls_provider_cleared_when_amphora_disabled(self):
         """octavia-to-tls-provider is cleared to None (null) when disabled."""

@@ -34,6 +34,7 @@ from sunbeam.core.juju import (
 from sunbeam.core.manifest import (
     CharmManifest,
     FeatureConfig,
+    Manifest,
     SoftwareConfig,
 )
 from sunbeam.core.openstack import OPENSTACK_MODEL
@@ -59,6 +60,15 @@ CA_MANUAL_TLS_CERTIFICATE_INTERFACE = "certificates"
 INGRESS_CHANGE_APPLICATION_TIMEOUT = 1800
 LOG = logging.getLogger(__name__)
 console = Console()
+
+
+def manual_tls_certificates_channel(manifest: Manifest, feature_name: str) -> str:
+    """Resolve the channel for the feature that is configuring Manual TLS."""
+    if feature := manifest.get_feature(feature_name):
+        if charm := feature.software.charms.get(CA_MANUAL_TLS_CERTIFICATE):
+            if charm.channel:
+                return charm.channel
+    return MANUAL_TLS_CERTIFICATES_CHANNEL
 
 
 class Certificate(pydantic.BaseModel):

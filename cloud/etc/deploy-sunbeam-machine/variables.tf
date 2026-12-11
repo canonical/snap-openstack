@@ -10,7 +10,7 @@ variable "machine_ids" {
 variable "charm_channel" {
   description = "Charm channel to deploy sunbeam-machine charm from"
   type        = string
-  default     = "2026.1/stable"
+  default     = "2026.2/beta"
 }
 
 variable "charm_revision" {
@@ -39,7 +39,7 @@ variable "endpoint_bindings" {
 variable "charm_epa_orchestrator_channel" {
   description = "Operator channel for epa-orchestrator deployment"
   type        = string
-  default     = "2026.1/stable"
+  default     = "2026.2/beta"
 }
 
 variable "charm_epa_orchestrator_revision" {
@@ -58,4 +58,10 @@ variable "epa_orchestrator_endpoint_bindings" {
   description = "Endpoint bindings for epa-orchestrator"
   type        = set(map(string))
   default     = null
+}
+
+variable "charm_base" {
+  description = "Ubuntu base of the target Juju machines"
+  type        = string
+  default     = "ubuntu@26.04"
 }

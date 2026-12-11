@@ -15,6 +15,7 @@ from sunbeam.core.common import ResultType
 from sunbeam.core.juju import ApplicationNotFoundException, ModelNotFoundException
 from sunbeam.core.terraform import TerraformException
 from sunbeam.steps.hypervisor import (
+    DeployHypervisorApplicationStep,
     ReapplyHypervisorOptionalIntegrationsStep,
     ReapplyHypervisorTerraformPlanStep,
     RemoveHypervisorReferencesStep,
@@ -32,6 +33,25 @@ def read_config_patch():
         Mock(return_value={"model": "openstack"}),
     ) as mock:
         yield mock
+
+
+def test_deploy_hypervisor_uses_openstack_snap_channel(
+    basic_deployment, basic_client, basic_jhelper, mocker
+):
+    mocker.patch("sunbeam.steps.hypervisor.OPENSTACK_CHANNEL", "2026.1/edge")
+    basic_client.cluster.list_nodes_by_role.return_value = []
+    step = DeployHypervisorApplicationStep(
+        basic_deployment,
+        basic_client,
+        Mock(),
+        Mock(output=lambda: {}),
+        Mock(),
+        basic_jhelper,
+        Mock(),
+        "openstack-machines",
+    )
+
+    assert step.extra_tfvars()["snap_channel"] == "2026.1/edge"
 
 
 class TestRemoveHypervisorUnitStep:
@@ -636,6 +656,20 @@ class TestReapplyHypervisorTerraformPlanStep:
         assert call_args.kwargs["agent_status"] == ["idle"]
         assert result.result_type == ResultType.COMPLETED
 
+    def test_reapply_without_saved_base_keeps_noble_hypervisor(
+        self, reapply_hypervisor_step, basic_jhelper, basic_tfhelper, step_context
+    ):
+        basic_jhelper.get_deployment_charm_base.return_value = "ubuntu@24.04"
+
+        result = reapply_hypervisor_step.run(step_context)
+
+        assert result.result_type == ResultType.COMPLETED
+        basic_jhelper.get_deployment_charm_base.assert_called_once_with(
+            "test-model", "openstack-hypervisor"
+        )
+        apply = basic_tfhelper.update_tfvars_and_apply_tf
+        assert apply.call_args.kwargs["override_tfvars"]["charm_base"] == "ubuntu@24.04"
+
     @patch("sunbeam.steps.hypervisor.get_external_network_configs")
     @patch("sunbeam.steps.hypervisor.get_pci_allowedlist_config")
     @patch("sunbeam.steps.hypervisor.get_dpdk_config")
@@ -698,6 +732,7 @@ class TestReapplyHypervisorTerraformPlanStep:
             )
         )
         expected_override_tfvars["machine_model_uuid"] = "test-uuid"
+        expected_override_tfvars["charm_base"] = "ubuntu@26.04"
 
         assert override_tfvars_from_mock_call == expected_override_tfvars
         assert result.result_type == ResultType.COMPLETED

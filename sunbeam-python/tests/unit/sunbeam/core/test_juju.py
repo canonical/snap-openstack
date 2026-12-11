@@ -161,6 +161,56 @@ def test_get_machines(jhelper, status):
     assert jhelper.get_machines("test-model") == status.machines
 
 
+def test_get_deployment_charm_base_selects_target_machine(jhelper, status):
+    status.machines.update(
+        {
+            "5": Mock(base=jubilant.statustypes.FormattedBase("ubuntu", "24.04")),
+            "6": Mock(base=jubilant.statustypes.FormattedBase("ubuntu", "26.04")),
+        }
+    )
+    assert (
+        jhelper.get_deployment_charm_base("test-model", "new-app", machine_ids=["6"])
+        == "ubuntu@26.04"
+    )
+    with pytest.raises(jujulib.JujuException, match="Cannot choose one charm base"):
+        jhelper.get_deployment_charm_base(
+            "test-model", "new-app", machine_ids=["5", "6"]
+        )
+
+
+def test_get_deployment_charm_base_keeps_existing_application(jhelper, status):
+    status.apps["app"] = Mock(
+        base=jubilant.statustypes.FormattedBase("ubuntu", "24.04")
+    )
+    assert jhelper.get_deployment_charm_base("test-model", "app") == "ubuntu@24.04"
+
+
+def test_get_deployment_charm_base_infers_existing_application_placement(
+    jhelper, status
+):
+    status.apps["app"] = Mock(base=None, units={"app/0": Mock(machine="6")})
+    status.machines.update(
+        {
+            "5": Mock(base=jubilant.statustypes.FormattedBase("ubuntu", "24.04")),
+            "6": Mock(base=jubilant.statustypes.FormattedBase("ubuntu", "26.04")),
+        }
+    )
+
+    assert jhelper.get_deployment_charm_base("test-model", "app") == "ubuntu@26.04"
+
+
+def test_get_deployment_charm_base_rejects_unknown_existing_application_base(
+    jhelper, status
+):
+    status.apps["app"] = Mock(base=None, units={"app/0": Mock(machine="6")})
+    status.machines["6"] = Mock(base=None)
+
+    with pytest.raises(
+        jujulib.JujuException, match="Cannot determine the deployed charm base for app"
+    ):
+        jhelper.get_deployment_charm_base("test-model", "app")
+
+
 def test_get_application_found(jhelper, status):
     status.apps["app"] = Mock()
     assert jhelper.get_application("app", "test-model") == status.apps["app"]
@@ -529,7 +579,7 @@ def test_deploy_simple(jhelper, juju):
         revision=None,
         config=None,
         num_units=1,
-        base="ubuntu@24.04",
+        base="ubuntu@26.04",
         to=None,
     )
 
@@ -752,12 +802,12 @@ def test_get_available_charm_revisions(jhelper: jujulib.JujuHelper, juju):
                     {
                         "revision": 121,
                         "architectures": ["amd64"],
-                        "bases": [{"name": "ubuntu", "channel": "24.04"}],
+                        "bases": [{"name": "ubuntu", "channel": "26.04"}],
                     },
                     {
                         "revision": 122,
                         "architectures": ["arm64"],
-                        "bases": [{"name": "ubuntu", "channel": "24.04"}],
+                        "bases": [{"name": "ubuntu", "channel": "26.04"}],
                     },
                 ]
             }
@@ -803,7 +853,7 @@ def test_get_available_charm_revisions_branch_channel(
                     {
                         "revision": 200,
                         "architectures": ["amd64"],
-                        "bases": [{"name": "ubuntu", "channel": "24.04"}],
+                        "bases": [{"name": "ubuntu", "channel": "26.04"}],
                     },
                 ]
             }

@@ -4,7 +4,7 @@
 variable "k8s_channel" {
   description = "Operator channel for k8s deployment"
   type        = string
-  default     = "1.32/stable"
+  default     = "1.36/stable"
 }
 
 variable "k8s_revision" {
@@ -34,4 +34,10 @@ variable "endpoint_bindings" {
   description = "Endpoint bindings for k8s"
   type        = set(map(string))
   default     = null
+}
+
+variable "charm_base" {
+  description = "Ubuntu base of the target Juju machines"
+  type        = string
+  default     = "ubuntu@26.04"
 }

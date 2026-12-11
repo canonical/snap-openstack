@@ -26,6 +26,22 @@ def mock_open():
         yield p
 
 
+def test_download_juju_controller_charm_uses_selected_base(
+    mocker, tmp_path, step_context
+):
+    mocker.patch.object(
+        juju, "Snap", return_value=Mock(paths=Mock(user_common=tmp_path))
+    )
+    step = juju.DownloadJujuControllerCharmStep(
+        {"HTTPS_PROXY": "http://proxy.example.com:3128"}, base="ubuntu@26.04"
+    )
+    juju_cmd = mocker.patch.object(step, "_juju_cmd")
+
+    assert step.run(step_context).result_type == ResultType.COMPLETED
+    args = juju_cmd.call_args.args
+    assert args[args.index("--base") + 1] == "ubuntu@26.04"
+
+
 class TestWriteJujuStatusStep:
     def test_is_skip(self, jhelper, step_context):
         with tempfile.NamedTemporaryFile() as tmpfile:

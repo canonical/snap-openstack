@@ -23,7 +23,7 @@ variable "principal-application-model-uuid" {
 variable "opentelemetry-collector-channel" {
   description = "Channel to use when deploying opentelemetry collector machine charm"
   type        = string
-  default     = "2/stable"
+  default     = "0.130/stable"
 }
 
 variable "opentelemetry-collector-revision" {

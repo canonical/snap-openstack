@@ -17,7 +17,7 @@ from sunbeam.core.common import (
     convert_retry_failure_as_result,
 )
 from sunbeam.core.deployment import Deployment
-from sunbeam.core.juju import JujuHelper
+from sunbeam.core.juju import JujuException, JujuHelper
 from sunbeam.core.manifest import CharmManifest, Manifest
 from sunbeam.core.role_assignments import (
     build_microovn_role_mapping,
@@ -98,6 +98,8 @@ def _control_machine_ids(client: Client) -> list[str]:
 
 class DeployRoleDistributorApplicationStep(DeployMachineApplicationStep):
     """Deploy role-distributor and publish topology-derived assignments."""
+
+    uses_target_charm_base = True
 
     def __init__(
         self,
@@ -195,6 +197,9 @@ class ReapplyRoleDistributorApplicationStep(BaseStep):
         extra_tfvars["machine_model_uuid"] = self.jhelper.get_model_uuid(self.model)
 
         try:
+            extra_tfvars["charm_base"] = self.jhelper.get_deployment_charm_base(
+                self.model, APPLICATION, machine_ids=role_distributor_machine_ids
+            )
             self.tfhelper.update_tfvars_and_apply_tf(
                 self.client,
                 self.manifest,
@@ -202,7 +207,7 @@ class ReapplyRoleDistributorApplicationStep(BaseStep):
                 override_tfvars=extra_tfvars,
                 reporter=context.reporter,
             )
-        except TerraformException as e:
+        except (JujuException, TerraformException) as e:
             return Result(ResultType.FAILED, str(e))
 
         try:

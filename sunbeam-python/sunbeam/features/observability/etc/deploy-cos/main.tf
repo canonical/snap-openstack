@@ -34,7 +34,7 @@ resource "juju_application" "traefik" {
 
   charm {
     name     = "traefik-k8s"
-    channel  = var.traefik-channel == null ? var.cos-channel : var.traefik-channel
+    channel  = var.traefik-channel
     revision = var.traefik-revision
     base     = "ubuntu@26.04"
   }
@@ -50,9 +50,9 @@ resource "juju_application" "alertmanager" {
 
   charm {
     name     = "alertmanager-k8s"
-    channel  = var.alertmanager-channel == null ? var.cos-channel : var.alertmanager-channel
+    channel  = var.alertmanager-channel
     revision = var.alertmanager-revision
-    base     = "ubuntu@20.04"
+    base     = "ubuntu@26.04"
   }
 
   config = var.alertmanager-config
@@ -68,9 +68,9 @@ resource "juju_application" "prometheus" {
 
   charm {
     name     = "prometheus-k8s"
-    channel  = var.prometheus-channel == null ? var.cos-channel : var.prometheus-channel
+    channel  = var.prometheus-channel
     revision = var.prometheus-revision
-    base     = "ubuntu@20.04"
+    base     = "ubuntu@26.04"
   }
 
   config = var.prometheus-config
@@ -86,9 +86,9 @@ resource "juju_application" "grafana" {
 
   charm {
     name     = "grafana-k8s"
-    channel  = var.grafana-channel == null ? var.cos-channel : var.grafana-channel
+    channel  = var.grafana-channel
     revision = var.grafana-revision
-    base     = "ubuntu@20.04"
+    base     = "ubuntu@26.04"
   }
 
   config = var.grafana-config
@@ -104,9 +104,9 @@ resource "juju_application" "catalogue" {
 
   charm {
     name     = "catalogue-k8s"
-    channel  = var.catalogue-channel == null ? var.cos-channel : var.catalogue-channel
+    channel  = var.catalogue-channel
     revision = var.catalogue-revision
-    base     = "ubuntu@20.04"
+    base     = "ubuntu@26.04"
   }
 
   config = merge({
@@ -125,9 +125,9 @@ resource "juju_application" "loki" {
 
   charm {
     name     = "loki-k8s"
-    channel  = var.loki-channel == null ? var.cos-channel : var.loki-channel
+    channel  = var.loki-channel
     revision = var.loki-revision
-    base     = "ubuntu@20.04"
+    base     = "ubuntu@26.04"
   }
 
   config = var.loki-config
@@ -172,7 +172,7 @@ resource "juju_integration" "traefik-to-grafana" {
 
   application {
     name     = juju_application.traefik.name
-    endpoint = "traefik-route"
+    endpoint = "ingress"
   }
 
   application {

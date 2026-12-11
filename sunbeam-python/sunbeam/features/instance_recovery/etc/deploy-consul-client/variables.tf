@@ -14,6 +14,13 @@ variable "principal-application-model-uuid" {
   type        = string
 }
 
+variable "consul-base" {
+  description = "Charm base of the deployed OpenStack hypervisor"
+  type        = string
+  # Older deployments can be destroyed without a saved consul-base.
+  default = null
+}
+
 variable "consul-channel" {
   description = "Channel to use when deploying consul-client machine charm"
   type        = string

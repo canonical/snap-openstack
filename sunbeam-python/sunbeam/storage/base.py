@@ -714,8 +714,11 @@ class StorageBackendBase(FeatureGateMixin, typing.Generic[BackendConfig]):
         manifest: Manifest,
         backend_name: str,
         config: BackendConfig,
+        *,
+        charm_base: str | None = None,
+        saved_charm_channel: str | None = None,
     ) -> dict[str, Any]:
-        """Generate Terraform variables for Pure Storage backend deployment."""
+        """Generate Terraform variables for storage backend deployment."""
         # Map our configuration fields to the correct charm configuration option names
         config_dict = config.model_dump(exclude_none=True, by_alias=True)
 
@@ -740,7 +743,8 @@ class StorageBackendBase(FeatureGateMixin, typing.Generic[BackendConfig]):
                         constraint.field
                     )
 
-        charm_channel = self.charm_channel
+        charm_base = charm_base or self.charm_base
+        charm_channel = saved_charm_channel or self.charm_channel
         charm_revision = None
         if backends_cfg := manifest.storage.root.get(self.backend_type):
             if backend_cfg := backends_cfg.root.get(backend_name):
@@ -760,7 +764,7 @@ class StorageBackendBase(FeatureGateMixin, typing.Generic[BackendConfig]):
                 else PRINCIPAL_NON_HA_APPLICATION
             ),
             "charm_name": self.charm_name,
-            "charm_base": self.charm_base,
+            "charm_base": charm_base,
             "charm_channel": charm_channel,
             "charm_revision": charm_revision,
             "endpoint_bindings": self.get_endpoint_bindings(deployment),

@@ -18,6 +18,7 @@ from sunbeam.clusterd.client import Client
 from sunbeam.clusterd.service import (
     ClusterServiceUnavailableException,
     ConfigItemNotFoundException,
+    ManifestItemNotFoundException,
 )
 from sunbeam.core.common import (
     RiskLevel,
@@ -369,7 +370,7 @@ class Deployment(pydantic.BaseModel):
                     "Failed to get manifest from clusterd, might not be bootstrapped,"
                     " consider default manifest"
                 )
-            except ConfigItemNotFoundException:
+            except (ConfigItemNotFoundException, ManifestItemNotFoundException):
                 LOG.debug(
                     "No manifest found in clusterd, consider default"
                     " manifest from database"
@@ -388,10 +389,10 @@ class Deployment(pydantic.BaseModel):
                 # Only get manifest from embedded if manifest not present in clusterd
                 snap = Snap()
                 risk = infer_risk(snap)
-                if risk != RiskLevel.STABLE:
-                    version = infer_version(snap)
-                    manifest_file = embedded_manifest_path(snap, version, risk)
-                    manifest_dict = yaml.safe_load(manifest_file.read_text())
+                version = infer_version(snap)
+                bundled_manifest = embedded_manifest_path(snap, version, risk)
+                if risk != RiskLevel.STABLE or bundled_manifest.is_file():
+                    manifest_dict = yaml.safe_load(bundled_manifest.read_text())
                     override_manifest = self.parse_manifest(manifest_dict)
                     LOG.debug("Manifest loaded from embedded manifest")
 

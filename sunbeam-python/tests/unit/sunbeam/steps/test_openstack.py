@@ -171,6 +171,7 @@ def read_config_patch():
 
 
 class TestDeployControlPlaneStep:
+    @pytest.mark.parametrize("charm_base", ["ubuntu@24.04", "ubuntu@26.04"])
     def test_run_pristine_installation(
         self,
         deployment_with_client,
@@ -181,9 +182,11 @@ class TestDeployControlPlaneStep:
         snap_patch,
         snap_mock,
         step_context,
+        charm_base,
     ):
         snap_mock().config.get.return_value = "k8s"
         basic_jhelper.get_application_names.return_value = ["app1"]
+        basic_jhelper.get_deployment_charm_base.return_value = charm_base
         basic_jhelper.get_application.side_effect = ApplicationNotFoundException(
             "not found"
         )
@@ -200,6 +203,8 @@ class TestDeployControlPlaneStep:
         result = step.run(step_context)
 
         basic_tfhelper.update_tfvars_and_apply_tf.assert_called_once()
+        tfvars = basic_tfhelper.update_tfvars_and_apply_tf.call_args.kwargs
+        assert tfvars["override_tfvars"]["base"] == charm_base
         assert result.result_type == ResultType.COMPLETED
 
     def test_run_tf_apply_failed(

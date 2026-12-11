@@ -311,6 +311,10 @@ class TestReapplyRoleDistributorApplicationStep:
             "2": {"roles": ["chassis", "gateway"]},
         }
         assert kwargs["override_tfvars"]["role_distributor_machine_ids"] == ["0"]
+        assert kwargs["override_tfvars"]["charm_base"] == "ubuntu@26.04"
+        basic_jhelper.get_deployment_charm_base.assert_called_once_with(
+            "openstack-machines", "role-distributor", machine_ids=["0"]
+        )
 
     def test_run_relocates_to_remaining_control_machine(
         self,
