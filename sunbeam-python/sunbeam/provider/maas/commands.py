@@ -124,6 +124,7 @@ from sunbeam.steps import cluster_status
 from sunbeam.steps.bootstrap_state import SetBootstrapped
 from sunbeam.steps.certificates import APPLICATION as CERTIFICATES_APPLICATION
 from sunbeam.steps.certificates import DeployCertificatesProviderApplicationStep
+from sunbeam.steps.chrony import DeployChronyClientInfraStep
 from sunbeam.steps.cinder_volume import (
     CheckCinderVolumeDistributionStep,
     DeployCinderVolumeApplicationStep,
@@ -503,6 +504,11 @@ def bootstrap(
             CERTIFICATES_APPLICATION,
             CLUSTERD_APPLICATION,
             "certificates",
+        )
+    )
+    plan2.append(
+        DeployChronyClientInfraStep(
+            jhelper, manifest, deployment.infra_model, CLUSTERD_APPLICATION
         )
     )
     plan2.append(MaasSaveClusterdCredentialsStep(jhelper, deployment.name, deployments))

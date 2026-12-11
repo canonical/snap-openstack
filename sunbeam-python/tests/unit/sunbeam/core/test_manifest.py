@@ -392,3 +392,67 @@ class TestAddManifestStep:
             data=yaml.safe_dump(manifest_mod.EMPTY_MANIFEST)
         )
         assert result.result_type == ResultType.FAILED
+
+
+class TestNtpServers:
+    def test_omitted_by_default(self):
+        assert manifest_mod.CoreConfig().ntp_servers is None
+
+    def test_load_from_alias(self):
+        config = manifest_mod.CoreConfig.model_validate(
+            {"ntp-servers": ["ntp1.example.com", "192.0.2.1"]}
+        )
+        assert config.ntp_servers == ["ntp1.example.com", "192.0.2.1"]
+        dumped = config.model_dump(by_alias=True, exclude_none=True)
+        assert dumped == {"ntp-servers": ["ntp1.example.com", "192.0.2.1"]}
+
+    @pytest.mark.parametrize(
+        "server,expected",
+        [
+            ("NTP1.Example.COM", "ntp1.example.com"),
+            ("ntp.example.com.", "ntp.example.com"),
+            ("ntp", "ntp"),
+            (" 192.0.2.1 ", "192.0.2.1"),
+            ("2001:db8::1", "2001:db8::1"),
+            ("[2001:db8::1]", "2001:db8::1"),
+        ],
+    )
+    def test_valid(self, server, expected):
+        config = manifest_mod.CoreConfig.model_validate({"ntp-servers": [server]})
+        assert config.ntp_servers == [expected]
+
+    @pytest.mark.parametrize(
+        "servers",
+        [
+            [],
+            [""],
+            ["ntp://ntp.example.com"],
+            ["ntp.example.com:123"],
+            ["ntp.example.com?iburst=true"],
+            ["-bad.example.com"],
+            ["bad_host.example.com"],
+            ["999.1.1.1"],
+            ["a" * 64 + ".example.com"],
+            ["ntp.example.com", "NTP.example.com"],
+            "ntp.example.com",
+        ],
+    )
+    def test_invalid(self, servers):
+        with pytest.raises(ValidationError):
+            manifest_mod.CoreConfig.model_validate({"ntp-servers": servers})
+
+    def test_merge_override_replaces_list(self):
+        software = manifest_mod.SoftwareConfig()
+        base = manifest_mod.CoreManifest(
+            config=manifest_mod.CoreConfig.model_validate(
+                {"ntp-servers": ["a.example.com"]}
+            ),
+            software=software,
+        )
+        other = manifest_mod.CoreManifest(
+            config=manifest_mod.CoreConfig.model_validate(
+                {"ntp-servers": ["b.example.com"]}
+            ),
+            software=software,
+        )
+        assert base.merge(other).config.ntp_servers == ["b.example.com"]

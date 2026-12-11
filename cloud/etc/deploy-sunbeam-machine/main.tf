@@ -62,3 +62,31 @@ resource "juju_integration" "epa-orchestrator-to-sunbeam-machine" {
     endpoint = "sunbeam-machine"
   }
 }
+
+resource "juju_application" "chrony_client" {
+  name       = "chrony-client"
+  model_uuid = data.juju_model.machine_model.uuid
+
+  charm {
+    name     = "chrony-client"
+    channel  = var.charm_chrony_client_channel
+    revision = var.charm_chrony_client_revision
+    base     = var.charm_base
+  }
+
+  config = var.charm_chrony_client_config
+}
+
+resource "juju_integration" "chrony-client-to-sunbeam-machine" {
+  model_uuid = data.juju_model.machine_model.uuid
+
+  application {
+    name     = juju_application.chrony_client.name
+    endpoint = "juju-info"
+  }
+
+  application {
+    name     = juju_application.sunbeam-machine.name
+    endpoint = "juju-info"
+  }
+}
