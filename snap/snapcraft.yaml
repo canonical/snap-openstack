@@ -162,9 +162,6 @@ parts:
     after: [terraform]
     plugin: dump
     source: https://github.com/canonical/sunbeam-terraform
-    # Temporary pin to the 2026.2 plan from sunbeam-terraform#170. Replace
-    # with the merged commit or stable/2026.2 once available.
-    source-commit: 3c811090eb94c8b36cf672a07757fe4902c70e0d
     source-depth: 1
     source-type: git
     organize:
