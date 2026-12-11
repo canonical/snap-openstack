@@ -1115,6 +1115,25 @@ class JujuHelper:
                     f"Failed to set config on application {app!r} in model {model!r}"
                 ) from e
 
+    def reset_app_config(self, app: str, model: str, keys: list[str]) -> None:
+        """Reset charm config keys of an application to their defaults.
+
+        :app: Name of the application.
+        :model: Name of the model.
+        :keys: Config keys to reset.
+        """
+        if not keys:
+            return
+        with self._model(model) as juju:
+            try:
+                juju.cli("config", app, "--reset", ",".join(keys))
+            except jubilant.CLIError as e:
+                if "not found" in e.stderr:
+                    raise ApplicationNotFoundException(f"App {app!r} not found") from e
+                raise JujuException(
+                    f"Failed to reset config on application {app!r} in model {model!r}"
+                ) from e
+
     def _generate_juju_credential(self, user: dict) -> dict:
         """Generate juju credential object from kubeconfig user."""
         if "token" in user:

@@ -92,7 +92,7 @@ from sunbeam.steps.juju import (
 from sunbeam.steps.k8s import CREDENTIAL_SUFFIX
 from sunbeam.steps.openstack import ValidateInfraAppsStep
 from sunbeam.utils import click_option_show_hints, pass_method_obj
-from sunbeam.versions import TRAEFIK_CHANNEL
+from sunbeam.versions import CHRONY_CLIENT_CHARM, TRAEFIK_CHANNEL
 
 LOG = logging.getLogger(__name__)
 console = Console()
@@ -142,6 +142,7 @@ MICROOVN_APPS = {"microovn", "microovn-arm64"}
 NETWORK_AGENTS_CHARM = "openstack-network-agents"
 SUNBEAM_MACHINE_APP = "sunbeam-machine"
 SUNBEAM_CLUSTERD_APP = "sunbeam-clusterd"
+CHRONY_CLIENT_APPS = {CHRONY_CLIENT_CHARM}
 
 HARDWARE_OBSERVER_APP = "hardware-observer"
 HARDWARE_OBSERVER_CHANNEL = "latest/stable"
@@ -163,10 +164,12 @@ def machine_collector_applications(
 
     # Each collector unit must share the MicroOVN principal of its network
     # agents to exchange data over the container-scoped cos-agent relation.
+    # chrony-client shares sunbeam-machine with the collector on every host.
     return [
         *OBSERVABILITY_AGENT_INTEGRATION_APPS,
         *sorted(MICROOVN_APPS & apps.keys()),
         *log_providers,
+        *sorted(CHRONY_CLIENT_APPS & apps.keys()),
     ]
 
 
@@ -840,7 +843,10 @@ class DeployObservabilityAgentInfraStep(BaseStep, JujuStepHelper):
 
         extra_tfvars = {
             "principal-application-model-uuid": self.jhelper.get_model_uuid(self.model),
-            "observability-agent-integration-apps": [],
+            # Both subordinates share sunbeam-clusterd on each infra host.
+            "observability-agent-integration-apps": sorted(
+                CHRONY_CLIENT_APPS & apps.keys()
+            ),
             "observability-agent-integration-apps-juju-info": [SUNBEAM_CLUSTERD_APP],
             "opentelemetry-collector-base": charm_base,
         }
