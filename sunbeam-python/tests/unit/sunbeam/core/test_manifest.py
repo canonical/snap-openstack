@@ -159,7 +159,7 @@ class TestManifest:
         manifest_ = manifest_mod.Manifest.model_validate(
             test_manifest_incorrect_terraform_key
         )
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=r"unknown keys \['fake-plan'\]"):
             manifest_.validate_against_default(
                 manifest_mod.Manifest(
                     core=manifest_mod.CoreManifest(
@@ -173,6 +173,19 @@ class TestManifest:
                     )
                 )
             )
+
+    def test_validate_charm_keys(self):
+        software = manifest_mod.SoftwareConfig(
+            charms={
+                "keystone-k8s": manifest_mod.CharmManifest(),
+                "fake-k8s": manifest_mod.CharmManifest(),
+            }
+        )
+        default = manifest_mod.SoftwareConfig(
+            charms={"keystone-k8s": manifest_mod.CharmManifest()}
+        )
+        with pytest.raises(ValueError, match=r"unknown keys \['fake-k8s'\]"):
+            software.validate_charm_keys(default)
 
     def test_find_charm_in_core(self):
         charm = manifest_mod.CharmManifest(channel="2024.1/stable", revision=100)
