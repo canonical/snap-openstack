@@ -31,7 +31,7 @@ from sunbeam.steps.ingress import (
     IngressCharmRefreshStep,
     ReapplyIngressTerraformPlanStep,
 )
-from sunbeam.steps.k8s import DeployK8SApplicationStep
+from sunbeam.steps.k8s import DeployK8SApplicationStep, EnsurePinnedEndpointIPPoolsStep
 from sunbeam.steps.k8s_upgrade import K8SCharmUpgradeStep
 from sunbeam.steps.openstack import ValidateInfraAppsStep
 from sunbeam.steps.upgrades.base import UpgradeCoordinator
@@ -502,6 +502,19 @@ def refresh_k8s(
                 accept_defaults=True,
             )
         )
+        from sunbeam.provider.maas.steps import (  # noqa: PLC0415
+            MaasEnsurePinnedEndpointIPPoolsStep,
+        )
+
+        plan.append(
+            MaasEnsurePinnedEndpointIPPoolsStep(
+                deployment,
+                client,
+                maas_client,
+                jhelper,
+                deployment.openstack_machines_model,
+            )
+        )
     else:
         plan.append(
             DeployK8SApplicationStep(
@@ -512,6 +525,14 @@ def refresh_k8s(
                 manifest,
                 deployment.openstack_machines_model,
                 refresh=True,
+            )
+        )
+        plan.append(
+            EnsurePinnedEndpointIPPoolsStep(
+                deployment,
+                client,
+                jhelper,
+                deployment.openstack_machines_model,
             )
         )
 

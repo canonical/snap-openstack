@@ -18,6 +18,7 @@ from sunbeam.core.common import (
     Role,
     StepContext,
     convert_retry_failure_as_result,
+    exclude_ips_from_ranges,
     read_config,
     roles_to_str_list,
 )
@@ -30,6 +31,7 @@ from sunbeam.core.juju import (
 )
 from sunbeam.core.k8s import K8SHelper
 from sunbeam.core.manifest import Manifest
+from sunbeam.core.openstack import get_pinned_endpoint_ips
 from sunbeam.core.terraform import (
     TerraformException,
     TerraformHelper,
@@ -861,6 +863,17 @@ class PatchLoadBalancerServicesIPPoolStep(BaseStep, abc.ABC):
             if service_annotations is None:
                 service_annotations = {}
 
+            allocated_pool = service_annotations.get(self.lb_allocated_pool_annotation)
+            if allocated_pool == K8SHelper.get_pinned_pool_name(self.pool_name):
+                # The service requested an IP configured for its endpoint,
+                # moving it to the pool would drop that IP.
+                LOG.debug(
+                    "Service %r uses an IP pinned from pool %r, skipping",
+                    service_name,
+                    self.pool_name,
+                )
+                continue
+
             if not self.check_lb_pool_exists_in_annotations(
                 service_annotations, self.pool_name
             ):
@@ -983,9 +996,14 @@ class CreateLoadBalancerIPPoolsStep(BaseStep, abc.ABC):
             LOG.debug("Error creating k8s client", exc_info=True)
             return Result(ResultType.FAILED, str(e))
 
+        # IPs pinned to ingress endpoints are served by a dedicated pool
+        # (see EnsurePinnedEndpointIPPoolsStep), keep them out of this one.
+        pinned_ips = list(get_pinned_endpoint_ips(self.client).values())
         for name, addresses in self.ippools().items():
             try:
-                self.handle_lb_pools(name, addresses)
+                self.handle_lb_pools(
+                    name, exclude_ips_from_ranges(addresses, pinned_ips)
+                )
             except l_exceptions.ApiError as e:
                 return Result(
                     ResultType.FAILED,

@@ -9,7 +9,10 @@ from sunbeam.core.deployment import Networks
 from sunbeam.core.openstack import OPENSTACK_MODEL
 from sunbeam.features.instance_recovery import consul
 from sunbeam.features.instance_recovery.feature import InstanceRecoveryFeature
-from sunbeam.provider.maas.steps import MaasCreateLoadBalancerIPPoolsStep
+from sunbeam.provider.maas.steps import (
+    MaasCreateLoadBalancerIPPoolsStep,
+    MaasEnsurePinnedEndpointIPPoolsStep,
+)
 from sunbeam.steps.k8s import (
     EnsureCiliumDeviceByHostStep,
     EnsureL2AdvertisementByHostStep,
@@ -61,8 +64,18 @@ def test_enable_reconciles_storage_network_before_assigning_consul_vip(
         for call in mock_run_plan.call_args_list
         if isinstance(call.args[0][0], MaasCreateLoadBalancerIPPoolsStep)
     )
-    create_pool, cilium, public_l2, storage_l2, assign_pool, assign_ip, *_ = pool_plan
+    (
+        create_pool,
+        reserve_pinned,
+        cilium,
+        public_l2,
+        storage_l2,
+        assign_pool,
+        assign_ip,
+        *_,
+    ) = pool_plan
     assert isinstance(create_pool, MaasCreateLoadBalancerIPPoolsStep)
+    assert isinstance(reserve_pinned, MaasEnsurePinnedEndpointIPPoolsStep)
     assert isinstance(cilium, EnsureCiliumDeviceByHostStep)
     assert isinstance(public_l2, EnsureL2AdvertisementByHostStep)
     assert public_l2.network == Networks.PUBLIC
