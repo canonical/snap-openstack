@@ -271,6 +271,18 @@ class BGPRack(ManifestModel):
 
 
 BGP_INTERFACE_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$"
+BGPInterfaceName = typing.Annotated[str, Field(pattern=BGP_INTERFACE_PATTERN)]
+
+
+class BGPHost(ManifestModel):
+    """Manual network-role host with an operator-provisioned OVS uplink."""
+
+    rack: str
+    uplink: str
+    bridge: BGPInterfaceName
+    interface: BGPInterfaceName
+    local_asn: BGPASN | None = Field(default=None, alias="local-asn")
+    router_id: ipaddress.IPv4Address = Field(alias="router-id")
 
 
 class BGPConfig(ManifestModel):
@@ -278,6 +290,7 @@ class BGPConfig(ManifestModel):
     peering_mode: typing.Literal["unnumbered"] = Field(alias="peering-mode")
     local_asn_range: tuple[BGPASN, BGPASNEnd] = Field(alias="local-asn-range")
     racks: dict[str, BGPRack] = Field(min_length=1)
+    hosts: dict[str, BGPHost] | None = None
 
     @pydantic.model_validator(mode="after")
     def validate_fabric(self) -> typing.Self:

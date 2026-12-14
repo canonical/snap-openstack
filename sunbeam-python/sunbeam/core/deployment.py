@@ -341,9 +341,19 @@ class Deployment(pydantic.BaseModel):
         features = manifest_data.pop("features", {})
         storage = manifest_data.pop("storage", {})
         manifest = Manifest.model_validate(manifest_data)
-        if manifest.core.config.active_bgp is not None:
-            if self.type != "maas":
-                raise click.ClickException("BGP requires a MAAS deployment")
+        if manifest.core.config.active_bgp is not None and self.type not in {
+            "maas",
+            "local",
+        }:
+            raise click.ClickException("BGP requires a MAAS or manual deployment")
+        if bgp := manifest.core.config.active_bgp:
+            if self.type == "local":
+                if not bgp.hosts:
+                    raise click.ClickException(
+                        "Manual BGP requires core.config.bgp.hosts"
+                    )
+            if self.type == "maas" and bgp.hosts is not None:
+                raise click.ClickException("MAAS derives BGP hosts from its inventory")
             enable_neutron_bgp(manifest)
         if features:
             manifest.features = self.parse_feature_manifest(features)

@@ -20,7 +20,7 @@ from sunbeam.clusterd.service import ConfigItemNotFoundException
 from sunbeam.commands import backup_restore as backup_restore_cmds
 from sunbeam.commands import refresh as refresh_cmds
 from sunbeam.commands import resize as resize_cmds
-from sunbeam.commands.bgp import preview_bgp, record_bgp_configuration
+from sunbeam.commands.bgp import configure_bgp, record_bgp_configuration
 from sunbeam.commands.configure import (
     DemoSetup,
     TerraformDemoInitStep,
@@ -289,6 +289,7 @@ class MaasProvider(ProviderBase):
         cluster.add_command(remove_node)
         cluster.add_command(destroy_deployment_cmd)
         configure.add_command(configure_cmd)
+        configure.add_command(configure_bgp)
         configure.add_command(configure_sriov)
         configure.add_command(configure_dpdk)
         deployment.add_command(machine)
@@ -1102,7 +1103,7 @@ def deploy(  # noqa: C901
     )
 
 
-@click.command("bgp")
+@click.command("deployment")
 @click.pass_context
 @click.option("-a", "--accept-defaults", help="Accept all defaults.", is_flag=True)
 @click.option(
@@ -1118,7 +1119,6 @@ def deploy(  # noqa: C901
     help="Output file for cloud access details.",
     type=click.Path(dir_okay=False, path_type=Path),
 )
-@click.option("--check", is_flag=True, help="Preview BGP without applying changes.")
 @click_option_show_hints
 def configure_cmd(
     ctx: click.Context,
@@ -1126,13 +1126,9 @@ def configure_cmd(
     manifest_path: Path | None = None,
     accept_defaults: bool = False,
     show_hints: bool = False,
-    check: bool = False,
 ) -> None:
     """Configure the cloud for sample usage and reconcile BGP when enabled."""
     deployment: Deployment = ctx.obj
-    if check:
-        preview_bgp(deployment, manifest_path)
-        return
     client = deployment.get_client()
     maas_client = MaasClient.from_deployment(deployment)
     preflight_checks = []

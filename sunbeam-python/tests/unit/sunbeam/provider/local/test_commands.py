@@ -65,6 +65,7 @@ def test_configure_applies_provider_settings_before_demo(
     daemon_group_check, run_preflight, run_plan_cmd, mocker, tmp_path
 ):
     deployment = Mock(region_ctrl_juju_controller=None)
+    deployment.get_manifest.return_value.core.config.active_bgp = None
     deployment.get_client.return_value.cluster.get_node_info.return_value = {
         "role": ["compute", "network"],
     }
