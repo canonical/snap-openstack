@@ -4,11 +4,57 @@
 """Shared OVN BGP manifest and peer handling."""
 
 from collections.abc import Callable
+from ipaddress import IPv4Address, IPv4Interface
 
 from sunbeam.clusterd.client import Client
 from sunbeam.clusterd.service import ConfigItemNotFoundException
 from sunbeam.core.common import read_config, update_config
-from sunbeam.core.manifest import Manifest, enable_neutron_bgp
+from sunbeam.core.manifest import BGPPeer, Manifest, enable_neutron_bgp
+
+
+def numbered_peer(local: IPv4Interface, peer: BGPPeer) -> tuple[str, str]:
+    """Validate the local transit address and resolve its on-link peer."""
+    network = local.network
+    if (
+        local.ip.is_multicast
+        or local.ip.is_unspecified
+        or local.ip.is_loopback
+        or (
+            network.prefixlen < 31
+            and local.ip in (network.network_address, network.broadcast_address)
+        )
+    ):
+        raise ValueError(f"{local.ip} is not a usable transit address")
+
+    if peer.peer_address_source == "derived":
+        if network.prefixlen == 32:
+            raise ValueError("A /32 requires an explicit IPv4 peer")
+        first = next(network.hosts())
+        address = first + 1
+        if network.prefixlen in (30, 31) and local.ip != first:
+            raise ValueError(
+                "Peer derivation requires the first usable address on the bridge"
+            )
+    elif peer.peer_address:
+        address = IPv4Address(peer.peer_address)
+    else:
+        raise ValueError("Numbered BGP requires an explicit or derived IPv4 peer")
+    if (
+        address == local.ip
+        or address.is_multicast
+        or address.is_unspecified
+        or (address.is_loopback or address.is_reserved)
+    ):
+        raise ValueError(f"{address} is not a valid distinct IPv4 peer")
+    if network.prefixlen < 32 and (
+        address not in network
+        or (
+            network.prefixlen < 31
+            and address in (network.network_address, network.broadcast_address)
+        )
+    ):
+        raise ValueError(f"Peer {address} is not a usable address on {network}")
+    return str(local), str(address)
 
 
 def prepare_intent(

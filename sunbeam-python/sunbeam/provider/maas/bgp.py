@@ -9,7 +9,7 @@ import hashlib
 import re
 import socket
 from datetime import UTC, datetime
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Interface, ip_interface, ip_network
 from uuid import uuid4
 
 from sunbeam.clusterd.client import Client
@@ -18,8 +18,8 @@ from sunbeam.clusterd.service import (
     TerraformPlanLockConflictException,
 )
 from sunbeam.core.common import read_config, update_config
-from sunbeam.core.manifest import BGP_INTERFACE_PATTERN, BGPConfig, Manifest
-from sunbeam.provider.common.bgp import prepare_intent
+from sunbeam.core.manifest import BGP_INTERFACE_PATTERN, BGPConfig, BGPPeer, Manifest
+from sunbeam.provider.common.bgp import numbered_peer, prepare_intent
 from sunbeam.provider.maas.client import MaasClient, list_machines
 
 STATE_KEY = "MaasBGP"
@@ -62,11 +62,20 @@ def resolve_uplinks(
             "interface": nic["name"],
             "peer": f"{peer.peer_asn}@{peer.peer_address}",
         }
-        if not attached:
+        if config.peering_mode == "numbered":
+            settings.update(_numbered_uplink(hostname, nic["name"], attached, peer))
+        elif not attached:
             settings["mode"] = "managed"
         bridges.append(settings)
     if len({bridge["bridge"] for bridge in bridges}) != len(bridges):
         raise ValueError(f"{hostname}: BGP uplinks must use distinct OVS bridges")
+    if config.peering_mode == "numbered":
+        local_ips = {IPv4Interface(bridge["local-address"]).ip for bridge in bridges}
+        peer_ips = {bridge["peer"].split("@")[1] for bridge in bridges}
+        if min(len(local_ips), len(peer_ips)) != len(bridges):
+            raise ValueError(
+                f"{hostname}: numbered uplinks must use distinct local and peer IPs"
+            )
     return bridges
 
 
@@ -106,6 +115,47 @@ def _resolve_bridge(
     return bridge, []
 
 
+def _numbered_uplink(
+    hostname: str, interface: str, bridges: list[dict], peer: BGPPeer
+) -> dict[str, str]:
+    if not bridges:
+        raise ValueError(
+            f"{hostname}: numbered BGP requires a MAAS OVS bridge with "
+            f"a static IPv4 transit address on {interface}"
+        )
+    bridge = bridges[0]
+    try:
+        local, peer_address = _numbered_addresses(bridge, peer)
+    except ValueError as exc:
+        raise ValueError(f"{hostname}: {bridge['name']}: {exc}") from exc
+    return {"local-address": local, "peer": f"{peer.peer_asn}@{peer_address}"}
+
+
+def _numbered_addresses(bridge: dict, peer: BGPPeer) -> tuple[str, str]:
+    """Resolve a MAAS static bridge address and its IPv4 ToR peer."""
+    addresses: set[IPv4Interface] = set()
+    for link in bridge.get("links", []):
+        if link.get("mode") != "static" or not (address := link.get("ip_address")):
+            continue
+        subnet = (link.get("subnet") or {}).get("cidr")
+        if not subnet:
+            raise ValueError("A MAAS static transit address needs a subnet")
+        from_subnet = ip_network(subnet)
+        interface = ip_interface(f"{address}/{from_subnet.prefixlen}")
+        if isinstance(interface, IPv4Interface):
+            if interface.network != from_subnet:
+                raise ValueError(
+                    "Static IPv4 address does not belong to its MAAS subnet"
+                )
+            addresses.add(interface)
+    if len(addresses) != 1:
+        raise ValueError(
+            "Assign exactly one static IPv4 transit address to the MAAS bridge"
+        )
+    local = addresses.pop()
+    return numbered_peer(local, peer)
+
+
 def prepare_deployment(
     client: Client, manifest: Manifest, *, control_plane_exists: bool
 ) -> None:
@@ -129,7 +179,28 @@ def resolve_maas_bridges(
     uplinks = {
         name: resolve_uplinks(config, machines[name], physnet=physnet) for name in names
     }
+    if config.peering_mode == "numbered":
+        validate_numbered_allocations(uplinks)
     return machines, uplinks
+
+
+def validate_numbered_allocations(uplinks: dict[str, list[dict[str, str]]]) -> None:
+    """Keep all chassis transit addresses distinct from each other and peers."""
+    local_ips = [
+        IPv4Interface(uplink["local-address"]).ip
+        for settings in uplinks.values()
+        for uplink in settings
+    ]
+    if len(local_ips) != len(set(local_ips)):
+        raise ValueError("MAAS BGP nodes must have distinct transit IPv4 addresses")
+    peers = {
+        IPv4Address(uplink["peer"].partition("@")[2])
+        for settings in uplinks.values()
+        for uplink in settings
+    }
+    if collisions := peers.intersection(local_ips):
+        addresses = ", ".join(map(str, sorted(collisions)))
+        raise ValueError(f"MAAS BGP peer addresses are assigned to nodes: {addresses}")
 
 
 def bridge_settings(

@@ -258,6 +258,9 @@ BGPASNEnd = typing.Annotated[int, Field(strict=True, le=4294967295)]
 class BGPPeer(ManifestModel):
     peer_asn: BGPASN = Field(alias="peer-asn")
     peer_address: str | None = Field(default=None, alias="peer-address")
+    peer_address_source: typing.Literal["explicit", "derived"] | None = Field(
+        default=None, alias="peer-address-source"
+    )
 
     @pydantic.field_validator("peer_address")
     @classmethod
@@ -287,7 +290,7 @@ class BGPHost(ManifestModel):
 
 class BGPConfig(ManifestModel):
     enabled: bool = True
-    peering_mode: typing.Literal["unnumbered"] = Field(alias="peering-mode")
+    peering_mode: typing.Literal["unnumbered", "numbered"] = Field(alias="peering-mode")
     local_asn_range: tuple[BGPASN, BGPASNEnd] = Field(alias="local-asn-range")
     racks: dict[str, BGPRack] = Field(min_length=1)
     hosts: dict[str, BGPHost] | None = None
@@ -313,14 +316,28 @@ class BGPConfig(ManifestModel):
             raise ValueError("BGP rack and uplink names must be non-empty")
         for rack in self.racks.values():
             for peer in rack.uplinks.values():
-                if not peer.peer_address:
-                    raise ValueError("Unnumbered BGP requires an IPv6 link-local peer")
-                address = ipaddress.ip_address(peer.peer_address)
-                if not isinstance(address, ipaddress.IPv6Address) or (
-                    not address.is_link_local or address.scope_id
+                if self.peering_mode == "unnumbered":
+                    if not peer.peer_address or peer.peer_address_source == "derived":
+                        raise ValueError(
+                            "Unnumbered BGP requires an explicit IPv6 link-local peer"
+                        )
+                    address = ipaddress.ip_address(peer.peer_address)
+                    if not isinstance(address, ipaddress.IPv6Address) or (
+                        not address.is_link_local or address.scope_id
+                    ):
+                        raise ValueError(
+                            "Use an IPv6 link-local peer address without a zone suffix"
+                        )
+                elif peer.peer_address_source == "derived":
+                    if peer.peer_address is not None:
+                        raise ValueError(
+                            "A derived numbered peer cannot specify peer-address"
+                        )
+                elif not peer.peer_address or not isinstance(
+                    ipaddress.ip_address(peer.peer_address), ipaddress.IPv4Address
                 ):
                     raise ValueError(
-                        "Use an IPv6 link-local peer address without a zone suffix"
+                        "Numbered BGP requires an IPv4 peer address or derivation"
                     )
         return self
 

@@ -216,7 +216,12 @@ class MarkBGPProviderStep(BaseStep, OpenstackNetworkAgentsUnitGetterMixin):
                     f"Missing BGP uplink settings for {name} {progress}",
                 )
             try:
-                status = self._register_peering(self.get_unit(name), settings, "attach")
+                mode = (
+                    "bridge-peering"
+                    if settings.get("peering-mode") == "numbered"
+                    else "attach"
+                )
+                status = self._register_peering(self.get_unit(name), settings, mode)
             except (ActionFailedException, TimeoutError, UnitNotFoundException) as exc:
                 return Result(
                     ResultType.FAILED,

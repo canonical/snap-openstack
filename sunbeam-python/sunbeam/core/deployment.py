@@ -348,6 +348,8 @@ class Deployment(pydantic.BaseModel):
             raise click.ClickException("BGP requires a MAAS or manual deployment")
         if bgp := manifest.core.config.active_bgp:
             if self.type == "local":
+                if bgp.peering_mode == "numbered":
+                    raise click.ClickException("Manual BGP supports unnumbered peering")
                 if not bgp.hosts:
                     raise click.ClickException(
                         "Manual BGP requires core.config.bgp.hosts"

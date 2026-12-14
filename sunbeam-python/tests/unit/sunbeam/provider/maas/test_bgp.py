@@ -183,6 +183,61 @@ def test_reject_non_link_local_peer(config):
         CoreConfig.model_validate(config)
 
 
+@pytest.mark.parametrize(
+    ("address", "subnet", "peer_address", "expected"),
+    [
+        ("192.0.2.1", "192.0.2.0/30", None, "192.0.2.2"),
+        ("192.0.2.4", "192.0.2.4/31", None, "192.0.2.5"),
+        ("192.0.2.9", "192.0.2.0/26", None, "192.0.2.2"),
+        ("192.0.2.9", "192.0.2.0/26", "192.0.2.2", "192.0.2.2"),
+        ("192.0.2.9", "192.0.2.9/32", "192.0.2.2", "192.0.2.2"),
+    ],
+)
+def test_numbered_resolves_static_bridge_transit(
+    config, machine, address, subnet, peer_address, expected
+):
+    config["bgp"]["peering-mode"] = "numbered"
+    peer = config["bgp"]["racks"]["rack-a"]["uplinks"]["leaf-a"]
+    if peer_address is None:
+        del peer["peer-address"]
+        peer["peer-address-source"] = "derived"
+    else:
+        peer["peer-address"] = peer_address
+    machine["nics"][1]["links"] = [
+        {"mode": "static", "ip_address": address, "subnet": {"cidr": subnet}}
+    ]
+
+    (uplink,) = bgp.resolve_uplinks(
+        CoreConfig.model_validate(config).bgp, machine, physnet="physnet1"
+    )
+    assert uplink == {
+        "bridge": "br-bgp",
+        "interface": "ens8",
+        "local-address": f"{address}/{subnet.split('/')[-1]}",
+        "peer": f"4200000001@{expected}",
+    }
+
+
+def test_numbered_requires_maas_static_bridge_allocation(config, machine):
+    config["bgp"]["peering-mode"] = "numbered"
+    config["bgp"]["racks"]["rack-a"]["uplinks"]["leaf-a"]["peer-address"] = "192.0.2.2"
+    fabric = CoreConfig.model_validate(config).bgp
+    machine["nics"][1]["links"] = [
+        {"mode": "dhcp", "ip_address": "192.0.2.1", "subnet": {"cidr": "192.0.2.0/30"}}
+    ]
+    with pytest.raises(ValueError, match="exactly one static IPv4"):
+        bgp.resolve_uplinks(fabric, machine, physnet="physnet1")
+    del machine["nics"][1]
+    with pytest.raises(ValueError, match="requires a MAAS OVS bridge"):
+        bgp.resolve_uplinks(fabric, machine, physnet="physnet1")
+
+
+def test_numbered_rejects_link_local_ipv6_peer(config):
+    config["bgp"]["peering-mode"] = "numbered"
+    with pytest.raises(ValidationError, match="requires an IPv4 peer"):
+        CoreConfig.model_validate(config)
+
+
 def test_reject_multiple_matching_nics(config, machine):
     machine["nics"].append({**machine["nics"][0], "id": 6, "name": "ens9"})
     with pytest.raises(ValueError, match="exactly one physical interface"):
@@ -356,6 +411,20 @@ def test_rejects_conflicting_uplink_tags(config, machine, tag):
         bgp.resolve_uplinks(fabric, machine, physnet="physnet1")
 
 
+def test_numbered_peer_cannot_be_another_nodes_transit_address():
+    with pytest.raises(ValueError, match="peer addresses are assigned to nodes"):
+        bgp.validate_numbered_allocations(
+            {
+                "node-1": [
+                    {"local-address": "192.0.2.1/26", "peer": "4200000001@192.0.2.2"}
+                ],
+                "node-2": [
+                    {"local-address": "192.0.2.2/26", "peer": "4200000001@192.0.2.3"}
+                ],
+            }
+        )
+
+
 @pytest.mark.parametrize(
     "shared_uplink, managed, provider_mapping, fabric_mapping",
     [
@@ -428,11 +497,17 @@ def test_skipped_maas_network_settings_are_empty(cluster):
         (None, ResultType.FAILED),
     ],
 )
-def test_marks_provider_switch_for_configured_physnet(cluster, status, expected):
+@pytest.mark.parametrize("peering_mode", ["unnumbered", "numbered"])
+def test_marks_provider_switch_for_configured_physnet(
+    cluster, status, expected, peering_mode
+):
     deployment = Mock(openstack_machines_model="machines")
     juju = Mock()
     settings = {"uplinks": [{"bridge": "br-bgp", "peer": "4200000001@fe80::a"}]}
     action = "attach"
+    if peering_mode == "numbered":
+        settings["peering-mode"] = peering_mode
+        action = "bridge-peering"
     network_settings = Mock(bgp_settings={"compute-1": settings})
     juju.run_action.side_effect = [
         {"provider-status": status},
