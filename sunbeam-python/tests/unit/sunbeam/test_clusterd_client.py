@@ -104,9 +104,9 @@ def clusterd_https(tmp_path):
         yield client, requests, drop_requests, response_status
     finally:
         client._session.close()
-        for connection in connections:
+        for conn in connections:
             try:
-                connection.shutdown(socket.SHUT_RDWR)
+                conn.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
         server.shutdown()
