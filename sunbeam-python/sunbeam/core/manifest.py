@@ -286,6 +286,9 @@ class BGPHost(ManifestModel):
     interface: BGPInterfaceName
     local_asn: BGPASN | None = Field(default=None, alias="local-asn")
     router_id: ipaddress.IPv4Address = Field(alias="router-id")
+    local_address: ipaddress.IPv4Interface | None = Field(
+        default=None, alias="local-address"
+    )
 
 
 class BGPConfig(ManifestModel):

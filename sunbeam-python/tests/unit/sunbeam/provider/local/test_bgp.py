@@ -13,15 +13,19 @@ from requests import Response
 from sunbeam.clusterd.service import ConfigItemNotFoundException
 from sunbeam.core.common import Result, ResultType
 from sunbeam.core.manifest import Manifest
-from sunbeam.provider.local.bgp import INTENT_KEY
+from sunbeam.provider.local.bgp import INTENT_KEY, resolve_hosts
 from sunbeam.provider.local.steps import LocalSetOpenStackNetworkAgentsStep
 from sunbeam.steps.bgp import ConfigureBGPIntentStep
 
 HOST = "node1.lab"
 
 
-def make_manifest():
-    peer = {"peer-address": "fe80::a"}
+def make_manifest(mode, local_address=None):
+    peer = (
+        {"peer-address-source": "derived"}
+        if mode == "numbered"
+        else {"peer-address": "fe80::a"}
+    )
     host = {
         "rack": "rack-a",
         "uplink": "leaf-a",
@@ -29,6 +33,8 @@ def make_manifest():
         "interface": "fabric0",
         "router-id": "10.77.42.11",
     }
+    if local_address:
+        host["local-address"] = local_address
     return Manifest.model_validate(
         {
             "core": {
@@ -40,7 +46,7 @@ def make_manifest():
                         }
                     },
                     "bgp": {
-                        "peering-mode": "unnumbered",
+                        "peering-mode": mode,
                         "local-asn-range": [4200010000, 4200010001],
                         "racks": {
                             "rack-a": {
@@ -55,8 +61,15 @@ def make_manifest():
     )
 
 
-def test_network_agent_uses_existing_bridge():
-    manifest = make_manifest()
+@pytest.mark.parametrize(
+    "mode,address,expected_peer",
+    [
+        ("numbered", "198.18.1.1/30", "4200000001@198.18.1.2"),
+        ("unnumbered", None, "4200000001@fe80::a"),
+    ],
+)
+def test_network_agent_uses_existing_bridge(mode, address, expected_peer):
+    manifest = make_manifest(mode, address)
     client = Mock()
     client.cluster.get_node_info.side_effect = lambda name: {
         "role": ["network"] if name == HOST else ["compute"]
@@ -74,12 +87,27 @@ def test_network_agent_uses_existing_bridge():
         "uplinks"
     ]
     assert uplink["mode"] == "existing"
-    assert uplink["peer"] == "4200000001@fe80::a"
+    assert uplink["peer"] == expected_peer
+    assert uplink.get("local-address") == address
+
+
+@pytest.mark.parametrize(
+    "mode,address,error",
+    [
+        ("numbered", None, "requires local-address"),
+        ("numbered", "198.18.1.2/30", "first usable address"),
+        ("unnumbered", "198.18.1.1/30", "cannot specify local-address"),
+    ],
+)
+def test_rejects_inconsistent_operator_addresses(mode, address, error):
+    config = make_manifest(mode, address).core.config.active_bgp
+    with pytest.raises(ValueError, match=error):
+        resolve_hosts(config)
 
 
 @pytest.fixture
 def late_bgp(mocker):
-    manifest = make_manifest()
+    manifest = make_manifest("unnumbered")
     read_intent = mocker.patch("sunbeam.provider.common.bgp.read_config")
     read_intent.side_effect = ConfigItemNotFoundException
     save_intent = mocker.patch("sunbeam.provider.common.bgp.update_config")

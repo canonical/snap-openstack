@@ -4,6 +4,7 @@
 """Resolve BGP settings for operator-provisioned manual uplinks."""
 
 from sunbeam.core.manifest import BGPConfig
+from sunbeam.provider.common.bgp import numbered_peer
 
 INTENT_KEY = "LocalBGPIntent"
 
@@ -14,6 +15,7 @@ def resolve_hosts(config: BGPConfig) -> dict[str, dict]:
         raise ValueError("Manual BGP requires core.config.bgp.hosts")
     start, end = config.local_asn_range
     settings: dict[str, dict] = {}
+    addresses = set()
     router_ids = set()
     asns = set()
     for name, host in config.hosts.items():
@@ -39,6 +41,20 @@ def resolve_hosts(config: BGPConfig) -> dict[str, dict]:
             "mode": "existing",
         }
         peer_address = peer.peer_address
+        if config.peering_mode == "numbered":
+            if host.local_address is None:
+                raise ValueError(f"{name}: numbered BGP requires local-address")
+            if host.local_address.ip in addresses:
+                raise ValueError(f"{name}: duplicate BGP transit IPv4 address")
+            addresses.add(host.local_address.ip)
+            try:
+                uplink["local-address"], peer_address = numbered_peer(
+                    host.local_address, peer
+                )
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}") from exc
+        elif host.local_address is not None:
+            raise ValueError(f"{name}: unnumbered BGP cannot specify local-address")
         uplink["peer"] = f"{peer.peer_asn}@{peer_address}"
         settings[name] = {
             "rack": host.rack,
