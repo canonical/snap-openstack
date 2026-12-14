@@ -35,6 +35,13 @@ APPLICATION = versions.CHRONY_CLIENT_CHARM
 SOURCES_OPTION = "sources"
 JUJU_INFO_RELATION = "juju-info"
 CHRONY_CLIENT_APP_TIMEOUT = 600  # 10 minutes, subordinates on every infra host
+# chrony-client comes from Charmhub, so a deploy can fail if the channel or
+# revision is unavailable. The step is idempotent: fix and re-run.
+RECOVERY_HINT = (
+    "Set the chrony-client channel or revision under"
+    " core.software.charms.chrony-client in the manifest if needed, then"
+    " re-run the command"
+)
 
 
 def ntp_servers_to_sources(servers: list[str]) -> str:
@@ -123,7 +130,7 @@ class DeployChronyClientInfraStep(BaseStep):
             self._apply_config(context, config)
         except JujuException as e:
             LOG.warning("Failed to deploy chrony-client in %s: %r", self.model, e)
-            return Result(ResultType.FAILED, str(e))
+            return Result(ResultType.FAILED, f"{e}. {RECOVERY_HINT}")
 
         try:
             self.jhelper.wait_application_ready(

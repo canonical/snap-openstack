@@ -17,7 +17,11 @@ from sunbeam.core.steps import (
 )
 from sunbeam.core.terraform import TerraformHelper
 from sunbeam.steps.chrony import APPLICATION as CHRONY_CLIENT_APPLICATION
-from sunbeam.steps.chrony import CHRONY_CLIENT_APP_TIMEOUT, chrony_ntp_sources
+from sunbeam.steps.chrony import (
+    CHRONY_CLIENT_APP_TIMEOUT,
+    RECOVERY_HINT,
+    chrony_ntp_sources,
+)
 
 LOG = logging.getLogger(__name__)
 CONFIG_KEY = "TerraformVarsSunbeamMachine"
@@ -100,7 +104,9 @@ class DeploySunbeamMachineApplicationStep(DeployMachineApplicationStep):
             )
         except (JujuWaitException, TimeoutError) as e:
             LOG.warning("chrony-client is not ready in %s: %r", self.model, e)
-            return Result(ResultType.FAILED, f"chrony-client is not ready: {e}")
+            return Result(
+                ResultType.FAILED, f"chrony-client is not ready: {e}. {RECOVERY_HINT}"
+            )
         return Result(ResultType.COMPLETED)
 
     def extra_tfvars(self) -> dict:

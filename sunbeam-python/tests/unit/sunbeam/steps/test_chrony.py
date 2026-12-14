@@ -138,6 +138,7 @@ class TestDeploySunbeamMachineWaitsForChrony:
 
         assert result.result_type == ResultType.FAILED
         assert "chrony-client is not ready" in result.message
+        assert "core.software.charms.chrony-client" in result.message
 
     def test_no_principal_units_skips_wait(self, jhelper, base_run, step_context):
         jhelper.get_application.return_value = Mock(units={})
@@ -333,6 +334,7 @@ class TestDeployChronyClientInfraStep:
 
         assert result.result_type == ResultType.FAILED
         assert "boom" in result.message
+        assert "core.software.charms.chrony-client" in result.message
         jhelper.wait_application_ready.assert_not_called()
 
     def test_run_not_ready_fails(self, jhelper, step_context):
