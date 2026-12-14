@@ -251,6 +251,67 @@ def _str_serialize(value: Any | None) -> str | None:
     return None
 
 
+BGPASN = typing.Annotated[int, Field(strict=True, ge=1, le=4294967294)]
+BGPASNEnd = typing.Annotated[int, Field(strict=True, le=4294967295)]
+
+
+class BGPPeer(ManifestModel):
+    peer_asn: BGPASN = Field(alias="peer-asn")
+    peer_address: str | None = Field(default=None, alias="peer-address")
+
+    @pydantic.field_validator("peer_address")
+    @classmethod
+    def validate_peer_address(cls, value: str | None) -> str | None:
+        """Validate and normalize an explicit peer address."""
+        return str(ipaddress.ip_address(value)) if value is not None else None
+
+
+class BGPRack(ManifestModel):
+    uplinks: dict[str, BGPPeer] = Field(min_length=1)
+
+
+BGP_INTERFACE_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$"
+
+
+class BGPConfig(ManifestModel):
+    enabled: bool = True
+    peering_mode: typing.Literal["unnumbered"] = Field(alias="peering-mode")
+    local_asn_range: tuple[BGPASN, BGPASNEnd] = Field(alias="local-asn-range")
+    racks: dict[str, BGPRack] = Field(min_length=1)
+
+    @pydantic.model_validator(mode="after")
+    def validate_fabric(self) -> typing.Self:
+        """Validate the ASN interval and the peer declarations for this mode."""
+        start, end = self.local_asn_range
+        if start >= end:
+            raise ValueError(
+                "local-asn-range must be a non-empty end-exclusive interval"
+            )
+        if any(
+            start <= peer.peer_asn < end
+            for rack in self.racks.values()
+            for peer in rack.uplinks.values()
+        ):
+            raise ValueError("local-asn-range must not overlap a ToR peer ASN")
+        if any(
+            not rack or not all(rack_config.uplinks)
+            for rack, rack_config in self.racks.items()
+        ):
+            raise ValueError("BGP rack and uplink names must be non-empty")
+        for rack in self.racks.values():
+            for peer in rack.uplinks.values():
+                if not peer.peer_address:
+                    raise ValueError("Unnumbered BGP requires an IPv6 link-local peer")
+                address = ipaddress.ip_address(peer.peer_address)
+                if not isinstance(address, ipaddress.IPv6Address) or (
+                    not address.is_link_local or address.scope_id
+                ):
+                    raise ValueError(
+                        "Use an IPv6 link-local peer address without a zone suffix"
+                    )
+        return self
+
+
 class CoreConfig(ManifestModel):
     class _ProxyConfig(ManifestModel):
         proxy_required: bool | None = None
@@ -292,6 +353,7 @@ class CoreConfig(ManifestModel):
         range: str | None = None
         network_type: typing.Literal["vlan", "flat"] | None = None
         segmentation_id: int | None = None
+        routing: typing.Literal["bgp-unicast"] | None = None
 
     class _HostMicroCephConfig(ManifestModel):
         osd_devices: list[str] | None = None
@@ -412,6 +474,7 @@ class CoreConfig(ManifestModel):
         alias="external-networks",
         description="Mapping of physnet to external network.",
     )
+    bgp: BGPConfig | None = None
     microceph_config: pydantic.RootModel[dict[str, _HostMicroCephConfig]] | None = None
     pci: _PCI | None = None
     horizon: _HorizonConfig | None = None
@@ -471,6 +534,36 @@ class CoreConfig(ManifestModel):
             "k8s-addons.loadbalancer is deprecated. "
             "Use endpoints.pools.shared.addresses instead."
         )
+        return self
+
+    @property
+    def active_bgp(self) -> BGPConfig | None:
+        """Return the configuration when BGP is enabled."""
+        return self.bgp if self.bgp and self.bgp.enabled else None
+
+    @pydantic.model_validator(mode="after")
+    def validate_bgp_external_network(self) -> typing.Self:
+        """Require a single flat external network for BGP."""
+        networks = self.external_networks or {}
+        bgp_networks = [network for network in networks.values() if network.routing]
+        legacy = self.external_network
+        if legacy and legacy.routing:
+            raise ValueError("Declare BGP routing under external-networks")
+        if self.active_bgp is None and not bgp_networks:
+            return self
+        if (
+            self.active_bgp is None
+            or len(bgp_networks) != 1
+            or len(networks) != 1
+            or bgp_networks[0].network_type != "flat"
+            or legacy is not None
+        ):
+            raise ValueError(
+                "BGP requires core.config.bgp and exactly one flat external network "
+                "with routing: bgp-unicast"
+            )
+        if bgp_networks[0].cidr:
+            ipaddress.IPv4Network(bgp_networks[0].cidr)
         return self
 
 
@@ -649,6 +742,15 @@ class Manifest(ManifestModel):
                     feature_or_group_manifest.software.validate_against_default(
                         other_manifest.software
                     )
+
+
+NEUTRON_OVN_BGP_OPTION = "enable-ovn-bgp"
+
+
+def enable_neutron_bgp(manifest: Manifest) -> None:
+    """Keep the server plugin enabled whenever BGP intent is applied."""
+    charm = manifest.core.software.charms.setdefault("neutron-k8s", CharmManifest())
+    charm.config = {**(charm.config or {}), NEUTRON_OVN_BGP_OPTION: True}
 
 
 def load_stored_tfvars(client: Client, config_keys: list[str]) -> dict:

@@ -14,6 +14,7 @@ from lightkube import ApiError
 from maas.client.bones import CallError
 
 import sunbeam.provider.maas.steps as maas_steps
+from sunbeam.clusterd.service import ConfigItemNotFoundException
 from sunbeam.core.checks import DiagnosticResultType
 from sunbeam.core.deployment import Networks
 from sunbeam.core.deployments import DeploymentsConfig
@@ -282,6 +283,7 @@ class TestMaasConfigureCommand:
         tmp_path,
     ):
         client = Mock()
+        client.cluster.get_config.side_effect = ConfigItemNotFoundException
         nodes_by_role = {
             RoleTags.NETWORK.value: [{"name": "net-1"}],
             RoleTags.COMPUTE.value: [{"name": "compute-1"}],
@@ -295,7 +297,7 @@ class TestMaasConfigureCommand:
 
         deployment = Mock()
         deployment.get_client.return_value = client
-        deployment.get_manifest.return_value = Mock(core={}, features={})
+        deployment.get_manifest.return_value = Manifest()
         deployment.get_tfhelper.return_value = tfhelper
         deployment.juju_controller = "controller"
         deployment.juju_account = "account"

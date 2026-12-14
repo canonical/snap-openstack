@@ -20,6 +20,7 @@ from sunbeam.clusterd.service import ConfigItemNotFoundException
 from sunbeam.commands import backup_restore as backup_restore_cmds
 from sunbeam.commands import refresh as refresh_cmds
 from sunbeam.commands import resize as resize_cmds
+from sunbeam.commands.bgp import preview_bgp, record_bgp_configuration
 from sunbeam.commands.configure import (
     DemoSetup,
     TerraformDemoInitStep,
@@ -74,6 +75,8 @@ from sunbeam.feature_gates import feature_gate_option
 from sunbeam.features.dynamic_routing.feature import DynamicRoutingFeature
 from sunbeam.provider.base import ProviderBase
 from sunbeam.provider.common.multiregion import connect_to_region_controller
+from sunbeam.provider.maas.bgp import INTENT_KEY as MAAS_BGP_INTENT_KEY
+from sunbeam.provider.maas.bgp import prepare_deployment as prepare_bgp_deployment
 from sunbeam.provider.maas.client import (
     MaasClient,
     MaasDeployment,
@@ -105,6 +108,7 @@ from sunbeam.provider.maas.steps import (
     MaasDeployK8SApplicationStep,
     MaasDeployMachinesStep,
     MaasEndpointsConfigurationStep,
+    MaasMarkBGPProviderStep,
     MaasRemoveDeploymentCredentialsStep,
     MaasRemoveMachineFromClusterdStep,
     MaasSaveClusterdCredentialsStep,
@@ -121,6 +125,7 @@ from sunbeam.provider.maas.steps import (
     NetworkMappingCompleteCheck,
 )
 from sunbeam.steps import cluster_status
+from sunbeam.steps.bgp import ConfigureBGPIntentStep
 from sunbeam.steps.bootstrap_state import SetBootstrapped
 from sunbeam.steps.certificates import APPLICATION as CERTIFICATES_APPLICATION
 from sunbeam.steps.certificates import DeployCertificatesProviderApplicationStep
@@ -584,7 +589,7 @@ def _name_mapper(node: dict) -> str:
 @click_option_database
 @click_option_show_hints
 @click.pass_context
-def deploy(
+def deploy(  # noqa: C901
     ctx: click.Context,
     manifest_path: Path | None = None,
     accept_defaults: bool = False,
@@ -671,6 +676,17 @@ def deploy(
     try:
         read_config(client, CONFIG_KEY)
     except ConfigItemNotFoundException:
+        control_plane_exists = False
+    else:
+        control_plane_exists = True
+    try:
+        prepare_bgp_deployment(
+            client, manifest, control_plane_exists=control_plane_exists
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if not control_plane_exists:
         LOG.debug("Skipping INFRA_APPS validation: openstack plan not applied yet")
     else:
         run_plan(
@@ -1045,8 +1061,38 @@ def deploy(
                 )
             )
 
+    network_settings = None
+    if manifest.core.config.active_bgp:
+        network_settings = MaasSetOpenStackNetworkAgentsStep(
+            client,
+            maas_client,
+            list(dict.fromkeys(network + compute + control)),
+            jhelper,
+            deployment.openstack_machines_model,
+            manifest,
+        )
+        plan2.extend(
+            [
+                network_settings,
+                MaasMarkBGPProviderStep(
+                    deployment,
+                    client,
+                    jhelper,
+                    network,
+                    next(iter(manifest.core.config.external_networks or {})),
+                    network_settings,
+                ),
+            ]
+        )
+
     plan2.append(SetBootstrapped(client))
-    run_plan(plan2, console, show_hints)
+    results = run_plan(plan2, console, show_hints)
+    if network_settings is not None and (
+        result := results.get(MaasMarkBGPProviderStep.__name__)
+    ):
+        record_bgp_configuration(client, MAAS_BGP_INTENT_KEY, network_settings, result)
+    if message := get_step_message(results, MaasMarkBGPProviderStep):
+        console.print(message)
 
     console.print(
         f"Deployment complete with {nb_control} control, "
@@ -1056,7 +1102,7 @@ def deploy(
     )
 
 
-@click.command("deployment")
+@click.command("bgp")
 @click.pass_context
 @click.option("-a", "--accept-defaults", help="Accept all defaults.", is_flag=True)
 @click.option(
@@ -1072,6 +1118,7 @@ def deploy(
     help="Output file for cloud access details.",
     type=click.Path(dir_okay=False, path_type=Path),
 )
+@click.option("--check", is_flag=True, help="Preview BGP without applying changes.")
 @click_option_show_hints
 def configure_cmd(
     ctx: click.Context,
@@ -1079,8 +1126,13 @@ def configure_cmd(
     manifest_path: Path | None = None,
     accept_defaults: bool = False,
     show_hints: bool = False,
+    check: bool = False,
 ) -> None:
+    """Configure the cloud for sample usage and reconcile BGP when enabled."""
     deployment: Deployment = ctx.obj
+    if check:
+        preview_bgp(deployment, manifest_path)
+        return
     client = deployment.get_client()
     maas_client = MaasClient.from_deployment(deployment)
     preflight_checks = []
@@ -1089,9 +1141,10 @@ def configure_cmd(
 
     # Validate manifest file
     manifest = deployment.get_manifest(manifest_path)
-
     LOG.debug("Manifest used for deployment - core: %s", manifest.core)
     LOG.debug("Manifest used for deployment - features: %s", manifest.features)
+
+    run_plan([JujuLoginStep(deployment.juju_account)], console, show_hints)
 
     jhelper = JujuHelper(deployment.juju_controller)
     if not jhelper.model_exists(OPENSTACK_MODEL):
@@ -1122,29 +1175,53 @@ def configure_cmd(
         )
     )
     network_agents_names = list(dict.fromkeys(network + compute + control))
+    network_settings = MaasSetOpenStackNetworkAgentsStep(
+        client,
+        maas_client,
+        network_agents_names,
+        jhelper,
+        deployment.openstack_machines_model,
+        manifest,
+    )
     plan = [
+        ConfigureBGPIntentStep(
+            deployment,
+            client,
+            manifest,
+            jhelper,
+            jhelper,
+            state_key=MAAS_BGP_INTENT_KEY,
+            provider="MAAS",
+            network_settings=network_settings,
+            allow_additions=True,
+        ),
         AddManifestStep(deployment, manifest_path),
-        JujuLoginStep(deployment.juju_account),
         MaasUserQuestions(
             client,
             maas_client,
             manifest=manifest,
             accept_defaults=accept_defaults,
         ),
-        MaasSetOpenStackNetworkAgentsStep(
-            client,
-            maas_client,
-            network_agents_names,
-            jhelper,
-            deployment.openstack_machines_model,
-            manifest,
-        ),
+        network_settings,
         TerraformDemoInitStep(client, tfhelper),
         DemoSetup(
             client=client,
             tfhelper=tfhelper,
             answer_file=answer_file,
         ),
+    ]
+    if manifest.core.config.active_bgp:
+        plan.append(
+            MaasMarkBGPProviderStep(
+                deployment,
+                client,
+                jhelper,
+                network,
+                next(iter(manifest.core.config.external_networks or {})),
+                network_settings,
+            )
+        )
+    plan += [
         UserOpenRCStep(
             client=client,
             tfhelper=tfhelper,
@@ -1162,7 +1239,13 @@ def configure_cmd(
             model=deployment.openstack_machines_model,
         ),
     ]
-    run_plan(plan, console, show_hints)
+    results = run_plan(plan, console, show_hints)
+    if manifest.core.config.active_bgp and (
+        result := results.get(MaasMarkBGPProviderStep.__name__)
+    ):
+        record_bgp_configuration(client, MAAS_BGP_INTENT_KEY, network_settings, result)
+    if message := get_step_message(results, MaasMarkBGPProviderStep):
+        console.print(message)
     dashboard_url = retrieve_dashboard_url(jhelper)
     console.print("The cloud has been configured for sample usage.")
     console.print(

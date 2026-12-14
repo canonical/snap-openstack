@@ -19,6 +19,7 @@ from typing import Sequence, Tuple
 
 import click
 import tenacity
+from aiohttp import ClientError
 from rich.console import Console
 from rich.status import Status
 from snaphelpers import Snap
@@ -43,6 +44,7 @@ from sunbeam.core.common import (
     Result,
     ResultType,
     StepContext,
+    SunbeamException,
     parse_ip_range,
 )
 from sunbeam.core.deployment import CertPair, Networks
@@ -61,7 +63,9 @@ from sunbeam.core.steps import CreateLoadBalancerIPPoolsStep
 from sunbeam.core.terraform import TerraformHelper
 from sunbeam.lazy import LazyImport
 from sunbeam.provider.common import nic_utils
+from sunbeam.provider.maas.bgp import bridge_settings, resolve_maas_bridges
 from sunbeam.steps import clusterd
+from sunbeam.steps.bgp import MarkBGPProviderStep
 from sunbeam.steps.cluster_status import ClusterStatusStep
 from sunbeam.steps.clusterd import APPLICATION as CLUSTERD_APPLICATION
 from sunbeam.steps.configure import (
@@ -1662,14 +1666,54 @@ class MaasDeployMachinesStep(BaseStep):
         self.deployment = deployment
         self.jhelper = jhelper
         self.model = model
+        self.manifest = manifest
         self.requested_base = manifest.core.config.maas_base if manifest else None
         self.base = self.requested_base or MAAS_DEFAULT_BASE
+
+    def _validate_deploy_inventory(self, clusterd_nodes: list[dict]) -> Result | None:
+        if not clusterd_nodes:
+            return Result(ResultType.FAILED, "No machines found in clusterd.")
+        if not self.manifest or not (bgp := self.manifest.core.config.active_bgp):
+            return None
+        names = [
+            node["name"]
+            for node in clusterd_nodes
+            if "network" in (node.get("role") or [])
+        ]
+        if not names:
+            return Result(
+                ResultType.FAILED,
+                "MAAS BGP requires at least one node with the network role",
+            )
+        try:
+            resolve_maas_bridges(
+                maas_client.MaasClient.from_deployment(self.deployment),
+                bgp,
+                names,
+                physnet=next(iter(self.manifest.core.config.external_networks or {})),
+            )
+        except ValueError as exc:
+            return Result(ResultType.FAILED, str(exc))
+        except (
+            ClientError,
+            OSError,
+            SunbeamException,
+            maas_client.maas_bones.CallError,
+            maas_client.maas_bones.helpers.ConnectError,
+            maas_client.maas_bones.helpers.RemoteError,
+        ):
+            return Result(
+                ResultType.FAILED,
+                "Unable to read MAAS inventory for BGP. Check the MAAS "
+                "connection and deployment credentials, then retry deploy.",
+            )
+        return None
 
     def is_skip(self, context: StepContext) -> Result:
         """Determines if the step should be skipped or not."""
         clusterd_nodes = self.client.cluster.list_nodes()
-        if len(clusterd_nodes) == 0:
-            return Result(ResultType.FAILED, "No machines found in clusterd.")
+        if failure := self._validate_deploy_inventory(clusterd_nodes):
+            return failure
 
         juju_machines = self.jhelper.get_machines(self.model)
 
@@ -2445,11 +2489,12 @@ class MaasSetExternalNetworkUnitsOptionsStep(SetExternalNetworkUnitsOptionsStep)
             return Result(ResultType.FAILED, str(exc))
         LOG.debug("Bridge mappings: %r", bridge_mappings)
 
+        bgp_enabled = self.manifest and self.manifest.core.config.active_bgp
         for machine, nic in bridge_mappings.items():
             if nic is None:
                 node = self.client.cluster.get_node_info(machine)
                 node_roles = node.get("role", [])
-                if "network" in node_roles:
+                if "network" in node_roles and not bgp_enabled:
                     return Result(
                         ResultType.FAILED,
                         f"Machine {machine} needs a neutron:* tag on an uplink "
@@ -2478,6 +2523,103 @@ class MaasSetOpenStackNetworkAgentsStep(
     DISPLAY_NAME = "network agents"
     ACTION = "set-network-agents-local-settings"
     SUPPORTS_CHASSIS_AS_GW = True
+
+    def is_skip(
+        self, context: StepContext, *, reserve_bgp_identities: bool = True
+    ) -> Result:
+        """Resolve BGP and provider mappings before applying any unit settings."""
+        self.bgp_settings: dict[str, dict] = {}
+        result = super().is_skip(context)
+        if result.result_type != ResultType.COMPLETED:
+            return result
+        if not self.manifest or not (bgp := self.manifest.core.config.active_bgp):
+            return result
+
+        names = [
+            name
+            for name in self.names
+            if "network" in self.client.cluster.get_node_info(name).get("role", [])
+        ]
+        if not names:
+            return Result(
+                ResultType.FAILED, "MAAS BGP requires a node with the network role"
+            )
+        physnet = next(iter(self.manifest.core.config.external_networks or {}))
+        try:
+            provider_mappings: dict[str, int | None] = {}
+            for name in names:
+                mappings = (self.bridge_mappings.get(name) or "").split()
+                if not mappings:
+                    provider_mappings[name] = None
+                    continue
+                matches = [
+                    index
+                    for index, mapping in enumerate(mappings)
+                    if mapping.split(":")[1] == physnet
+                ]
+                if len(matches) != 1:
+                    raise ValueError(
+                        f"{name}: tag one provider interface with neutron:{physnet}"
+                    )
+                provider_mappings[name] = matches[0]
+            settings = bridge_settings(
+                self.client,
+                self.maas_client,
+                bgp,
+                names,
+                physnet=physnet,
+                reserve=reserve_bgp_identities,
+            )
+            combined_mappings = self._merge_bgp_mappings(
+                settings, physnet, provider_mappings
+            )
+        except ValueError as exc:
+            return Result(ResultType.FAILED, str(exc))
+        self.bgp_settings = settings
+        self.bridge_mappings.update(combined_mappings)
+        return result
+
+    def _merge_bgp_mappings(
+        self,
+        settings: dict[str, dict],
+        physnet: str,
+        provider_mappings: dict[str, int | None],
+    ) -> dict[str, str]:
+        combined_mappings = {}
+        for name, config in settings.items():
+            mappings = (self.bridge_mappings[name] or "").split()
+            index = provider_mappings[name]
+            if index is None:
+                mappings.append(f"{self._create_bridge_name(physnet)}:{physnet}")
+            else:
+                bridge, _, interface, *mode = mappings[index].split(":")
+                if not mode and any(
+                    uplink["interface"] == interface for uplink in config["uplinks"]
+                ):
+                    # The fabric bridge owns the physical port until MicroOVN
+                    # takes over the provider mapping.
+                    mappings[index] = f"{bridge}:{physnet}"
+            used = {value for mapping in mappings for value in mapping.split(":")[:2]}
+            for uplink in config["uplinks"]:
+                bridge = uplink["bridge"]
+                if bridge in used:
+                    raise ValueError(
+                        f"{name}: BGP bridge {bridge!r} conflicts with "
+                        "a provider mapping"
+                    )
+                mapping = f"{bridge}:{bridge}:{uplink['interface']}"
+                if uplink.get("mode") != "managed":
+                    mapping += ":existing"
+                mappings.append(mapping)
+            combined_mappings[name] = " ".join(mappings)
+        return combined_mappings
+
+    def _network_action_parameters(self, name: str) -> dict[str, str]:
+        settings = self.bgp_settings.get(name)
+        return {"bgp-bridge-config": json.dumps(settings)} if settings else {}
+
+
+MaasMarkBGPProviderStep = MarkBGPProviderStep
 
 
 class MaasUserQuestions(BaseUserQuestions):

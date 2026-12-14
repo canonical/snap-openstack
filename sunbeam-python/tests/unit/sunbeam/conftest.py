@@ -123,6 +123,7 @@ def basic_manifest():
     """Basic manifest mock used by most test classes."""
     manifest = MagicMock()
     manifest.core.config.pci = None
+    manifest.core.config.bgp = None
     return manifest
 
 

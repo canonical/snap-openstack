@@ -430,7 +430,7 @@ class BaseConfigDPDKStep(BaseStep):
 
 
 def _sorter(cmd: tuple[str, click.Command]) -> int:
-    if cmd[0] == "deployment":
+    if cmd[0] in {"bgp", "deployment"}:
         return 0
     return 1
 
