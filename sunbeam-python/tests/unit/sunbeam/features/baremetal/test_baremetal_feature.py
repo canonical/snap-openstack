@@ -357,3 +357,19 @@ class TestStandaloneCommandsInfraGate:
             additional_files=[],
         )
         assert mock_validate.call_count == len(gated_commands)
+
+    @patch.object(ironic_feature, "run_plan")
+    @patch.object(ironic_feature.steps, "ListSwitchConfigsStep")
+    @patch.object(ironic_feature.OpenStackControlPlaneFeature, "validate_infra_apps")
+    def test_switch_config_list_not_gated(
+        self, mock_validate, mock_step, mock_run_plan, deployment
+    ):
+        ironic = ironic_feature.BaremetalFeature()
+
+        self._invoke(ironic, ironic.switch_config_list, deployment)
+
+        mock_validate.assert_not_called()
+        mock_step.assert_called_once_with(deployment, ironic)
+        mock_run_plan.assert_called_once_with(
+            [mock_step.return_value], ironic_feature.console
+        )

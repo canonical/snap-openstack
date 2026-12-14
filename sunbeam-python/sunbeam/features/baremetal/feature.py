@@ -407,7 +407,7 @@ class BaremetalFeature(OpenStackControlPlaneFeature):
 
     @click.command()
     @pass_method_obj
-    def switch_config_list(*args, **kwargs):
+    def switch_config_list(self, deployment: Deployment):
         """List Neutron baremetal / generic switch configurations."""
         step = steps.ListSwitchConfigsStep(deployment, self)
         run_plan([step], console)
