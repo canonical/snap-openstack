@@ -78,6 +78,13 @@ variable "charm_chrony_client_revision" {
   default     = null
 }
 
+variable "chrony_ntp_sources" {
+  description = "chrony-client sources built from core.config.ntp-servers; null keeps the charm defaults"
+  type        = string
+  default     = null
+  nullable    = true
+}
+
 variable "charm_chrony_client_config" {
   description = "Operator config for chrony-client deployment"
   type        = map(string)

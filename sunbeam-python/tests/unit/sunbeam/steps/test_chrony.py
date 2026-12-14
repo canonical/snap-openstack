@@ -83,18 +83,20 @@ class TestDeploySunbeamMachineChronyTfvars:
             MagicMock(), Mock(), Mock(), Mock(), manifest, "openstack-machines"
         )
 
-    def test_empty_config_without_override(self):
+    def test_null_sources_without_override(self):
         manifest = _manifest(None)
         tfvars = self._step(manifest).extra_tfvars()
-        # Always present so a removed override is cleared on reapply.
-        assert tfvars["charm_chrony_client_config"] == {}
+        # Always present: None clears a previous override on reapply.
+        assert "chrony_ntp_sources" in tfvars
+        assert tfvars["chrony_ntp_sources"] is None
+        # sources must not go through the charm config map, which is merged
+        # (not replaced) when it is not empty and would keep a stale value.
+        assert "charm_chrony_client_config" not in tfvars
 
     def test_sources_with_override(self):
         manifest = _manifest(["ntp1.example.com"])
         tfvars = self._step(manifest).extra_tfvars()
-        assert tfvars["charm_chrony_client_config"] == {
-            "sources": "ntp://ntp1.example.com"
-        }
+        assert tfvars["chrony_ntp_sources"] == "ntp://ntp1.example.com"
 
 
 class TestDeploySunbeamMachineWaitsForChrony:
@@ -277,6 +279,39 @@ class TestDeployChronyClientInfraStep:
             APPLICATION, INFRA_MODEL, ["sources"]
         )
 
+    def test_run_removed_override_resets_sources_with_other_config(
+        self, jhelper, step_context
+    ):
+        """Regression: other chrony-client config must not keep old sources."""
+        jhelper.get_application.side_effect = None
+        jhelper.are_integrated.return_value = True
+        manifest = _manifest(None, CharmManifest(config={"log-level": "debug"}))
+        step = DeployChronyClientInfraStep(jhelper, manifest, INFRA_MODEL)
+
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+        jhelper.set_app_config.assert_called_once_with(
+            APPLICATION, INFRA_MODEL, {"log-level": "debug"}
+        )
+        jhelper.reset_app_config.assert_called_once_with(
+            APPLICATION, INFRA_MODEL, ["sources"]
+        )
+
+    def test_run_override_with_other_config_keeps_sources(self, jhelper, step_context):
+        jhelper.get_application.side_effect = None
+        jhelper.are_integrated.return_value = True
+        manifest = _manifest(
+            ["ntp1.example.com"], CharmManifest(config={"log-level": "debug"})
+        )
+        step = DeployChronyClientInfraStep(jhelper, manifest, INFRA_MODEL)
+
+        assert step.run(step_context).result_type == ResultType.COMPLETED
+        jhelper.set_app_config.assert_called_once_with(
+            APPLICATION,
+            INFRA_MODEL,
+            {"sources": "ntp://ntp1.example.com", "log-level": "debug"},
+        )
+        jhelper.reset_app_config.assert_not_called()
+
     def test_run_manifest_charm_config_wins(self, jhelper, step_context):
         manifest = _manifest(
             ["ntp1.example.com"],
@@ -288,6 +323,7 @@ class TestDeployChronyClientInfraStep:
         jhelper.set_app_config.assert_called_once_with(
             APPLICATION, INFRA_MODEL, {"sources": "nts://time.example.com"}
         )
+        jhelper.reset_app_config.assert_not_called()
 
     def test_run_juju_error_fails(self, jhelper, step_context):
         jhelper.deploy.side_effect = JujuException("boom")

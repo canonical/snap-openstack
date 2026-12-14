@@ -55,19 +55,25 @@ def ntp_servers_to_sources(servers: list[str]) -> str:
     return ",".join(urls)
 
 
+def chrony_ntp_sources(manifest: Manifest) -> str | None:
+    """Return the ``sources`` value for ``core.config.ntp-servers``, if set.
+
+    ``None`` means "no override": the charm uses its Ubuntu default sources.
+    """
+    servers = manifest.core.config.ntp_servers
+    if not servers:
+        return None
+    return ntp_servers_to_sources(list(servers)) or None
+
+
 def chrony_client_config(manifest: Manifest) -> dict[str, str]:
-    """Return the chrony-client charm config derived from the manifest.
+    """Return the chrony-client charm config derived from ``ntp-servers``.
 
     An empty dict means "no override": Sunbeam leaves (or resets) the charm
     on its Ubuntu default sources.
     """
-    servers = manifest.core.config.ntp_servers
-    if not servers:
-        return {}
-    sources = ntp_servers_to_sources(list(servers))
-    if not sources:
-        return {}
-    return {SOURCES_OPTION: sources}
+    sources = chrony_ntp_sources(manifest)
+    return {SOURCES_OPTION: sources} if sources else {}
 
 
 class DeployChronyClientInfraStep(BaseStep):
@@ -178,7 +184,7 @@ class DeployChronyClientInfraStep(BaseStep):
         )
 
     def _apply_config(self, context: StepContext, config: dict) -> None:
-        """Set the manifest sources, or reset to the charm defaults."""
+        """Set the manifest config, and reset ``sources`` when nothing sets it."""
         # Charm config from the manifest software section wins, as it does
         # for the Terraform-managed chrony-client in the machine model.
         charm_manifest = self.manifest.core.software.charms.get(APPLICATION)
@@ -187,5 +193,7 @@ class DeployChronyClientInfraStep(BaseStep):
         self.update_status(context, "configuring time sources")
         if config:
             self.jhelper.set_app_config(APPLICATION, self.model, config)
-        else:
+        # Reset even when other charm config keys are set: otherwise a removed
+        # ntp-servers override would stay in place.
+        if SOURCES_OPTION not in config:
             self.jhelper.reset_app_config(APPLICATION, self.model, [SOURCES_OPTION])

@@ -74,7 +74,14 @@ resource "juju_application" "chrony_client" {
     base     = var.charm_base
   }
 
-  config = var.charm_chrony_client_config
+  # sources comes from core.config.ntp-servers through its own nullable
+  # variable: when the override is removed the key disappears from config and
+  # the provider unsets it, so the charm returns to its Ubuntu defaults. Charm
+  # config from the manifest (software.charms.chrony-client) still wins.
+  config = merge(
+    var.chrony_ntp_sources == null ? tomap({}) : tomap({ sources = var.chrony_ntp_sources }),
+    var.charm_chrony_client_config,
+  )
 }
 
 resource "juju_integration" "chrony-client-to-sunbeam-machine" {

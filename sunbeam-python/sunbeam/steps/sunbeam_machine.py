@@ -17,7 +17,7 @@ from sunbeam.core.steps import (
 )
 from sunbeam.core.terraform import TerraformHelper
 from sunbeam.steps.chrony import APPLICATION as CHRONY_CLIENT_APPLICATION
-from sunbeam.steps.chrony import CHRONY_CLIENT_APP_TIMEOUT, chrony_client_config
+from sunbeam.steps.chrony import CHRONY_CLIENT_APP_TIMEOUT, chrony_ntp_sources
 
 LOG = logging.getLogger(__name__)
 CONFIG_KEY = "TerraformVarsSunbeamMachine"
@@ -121,10 +121,10 @@ class DeploySunbeamMachineApplicationStep(DeployMachineApplicationStep):
             "charm_epa_orchestrator_config": {
                 "snap-channel": versions.OPENSTACK_CHANNEL
             },
-            # Always passed, even when empty: an empty dict clears a previous
-            # ntp-servers override so the charm falls back to Ubuntu defaults.
-            # Config under software.charms.chrony-client still wins.
-            "charm_chrony_client_config": chrony_client_config(self.manifest),
+            # Always passed: None clears a previous ntp-servers override, even
+            # when other chrony-client charm config is set in the manifest, so
+            # the charm falls back to its Ubuntu default sources.
+            "chrony_ntp_sources": chrony_ntp_sources(self.manifest),
         }
 
         epa_charm_manifest: CharmManifest | None = (

@@ -12,6 +12,7 @@ import yaml
 import sunbeam.core.deployment as deployment_mod
 import sunbeam.core.manifest as manifest_mod
 import sunbeam.core.terraform as terraform_mod
+from sunbeam import versions
 from sunbeam.core.deployment import Deployment
 from sunbeam.core.progress import NoOpReporter
 from sunbeam.core.terraform import (
@@ -1071,6 +1072,27 @@ class TestApplyTfvars:
         source = {"octavia-config": {}}
         helper._apply_tfvars(target, source)
         assert target["octavia-config"] == {}
+
+    def test_chrony_sources_cleared_by_none(self, mocker, snap):
+        """chrony_ntp_sources is a plain tfvar: None replaces a stored value.
+
+        Removing core.config.ntp-servers must clear the stored sources even when
+        charm_chrony_client_config carries other keys, which are merged.
+        """
+        helper = self._make_helper(
+            mocker, snap, tfvar_map=versions.DEPLOY_SUNBEAM_MACHINE_TFVAR_MAP
+        )
+        target = {
+            "chrony_ntp_sources": "ntp://ntp1.example.com",
+            "charm_chrony_client_config": {"log-level": "info"},
+        }
+        source = {
+            "chrony_ntp_sources": None,
+            "charm_chrony_client_config": {"log-level": "debug"},
+        }
+        helper._apply_tfvars(target, source)
+        assert target["chrony_ntp_sources"] is None
+        assert target["charm_chrony_client_config"] == {"log-level": "debug"}
 
     def test_non_empty_dict_merges_into_existing_charm_config(self, mocker, snap):
         """Non-empty charm-config override still merges (existing keys preserved)."""
