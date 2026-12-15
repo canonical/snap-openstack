@@ -4,7 +4,9 @@
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import click
 import pytest
+from click.testing import CliRunner
 
 import sunbeam.commands.configure as configure
 import sunbeam.core
@@ -29,6 +31,30 @@ def write_answers():
 def question_bank():
     with patch.object(sunbeam.core.questions, "QuestionBank") as p:
         yield p
+
+
+def test_configure_reports_separate_compute_storage_command():
+    deployment = Mock()
+    compute_storage = Mock()
+    with patch.dict(
+        configure.configure.commands,
+        {
+            "deployment": click.Command("deployment", callback=deployment),
+            "compute-storage": click.Command(
+                "compute-storage", callback=compute_storage
+            ),
+        },
+        clear=True,
+    ):
+        result = CliRunner().invoke(configure.configure)
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "Encrypted compute storage can be configured separately using "
+        "'sunbeam configure compute-storage' on compute nodes."
+    ) in result.output
+    deployment.assert_called_once()
+    compute_storage.assert_not_called()
 
 
 class TestUserOpenRCStep:

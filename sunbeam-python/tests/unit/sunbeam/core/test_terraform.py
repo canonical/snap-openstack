@@ -19,7 +19,7 @@ from sunbeam.core.terraform import (
     TerraformHelper,
     TerraformStateLockedException,
 )
-from sunbeam.versions import OPENSTACK_CHANNEL
+from sunbeam.versions import DEPLOY_OPENSTACK_HYPERVISOR_TFVAR_MAP, OPENSTACK_CHANNEL
 
 test_manifest = """
 core:
@@ -114,6 +114,35 @@ def read_config():
 
 
 class TestTerraformHelper:
+    def test_vaultlocker_config_from_manifest(self, mocker, snap, tmp_path):
+        mocker.patch.object(terraform_mod, "Snap", return_value=snap)
+        manifest = manifest_mod.Manifest.model_validate(
+            {
+                "core": {
+                    "software": {
+                        "charms": {
+                            "vaultlocker": {
+                                "config": {
+                                    "snap-channel": "latest/stable",
+                                    "debug": "true",
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        )
+        tfhelper = TerraformHelper(
+            path=tmp_path,
+            plan="hypervisor-plan",
+            tfvar_map=DEPLOY_OPENSTACK_HYPERVISOR_TFVAR_MAP,
+        )
+
+        assert tfhelper._get_tfvars(manifest)["vaultlocker-charm-config"] == {
+            "snap-channel": "latest/stable",
+            "debug": "true",
+        }
+
     def test_update_tfvars_and_apply_tf(
         self,
         mocker,
