@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2024 - Canonical Ltd
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
+import gzip
 import json
 import logging
 from typing import Tuple
@@ -12,13 +14,22 @@ from sunbeam.core.juju import JujuHelper, JujuStepHelper
 LOG = logging.getLogger(__name__)
 
 
+def _decode_json_result(action_result: dict) -> dict:
+    """Get json from action result plain or gzipped."""
+    json_str = action_result.get("result", "{}")
+    if (blob := action_result.get("result-gz")) is not None:
+        # json was too large for transfer via plain string, it was gzipped
+        json_str = gzip.decompress(base64.b64decode(blob))
+    return json.loads(json_str)
+
+
 def fetch_nics(client: Client, node_name: str, jhelper: JujuHelper, model: str):
     LOG.debug("Fetching nics")
     node = client.cluster.get_node_info(node_name)
     machine_id = str(node.get("machineid"))
     unit = jhelper.get_unit_from_machine("openstack-hypervisor", machine_id, model)
     action_result = jhelper.run_action(unit, model, "list-nics")
-    return json.loads(action_result.get("result", "{}"))
+    return _decode_json_result(action_result)
 
 
 def fetch_nics_from_subordinate(
@@ -39,7 +50,7 @@ def fetch_nics_from_subordinate(
         principal_unit, subordinate_app, model
     )
     action_result = jhelper.run_action(subordinate_unit, model, "list-nics")
-    return json.loads(action_result.get("result", "{}"))
+    return _decode_json_result(action_result)
 
 
 def fetch_gpus(client: Client, node_name: str, jhelper: JujuHelper, model: str):
