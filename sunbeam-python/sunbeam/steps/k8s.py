@@ -22,6 +22,7 @@ from sunbeam.clusterd.service import (
     TerraformPlanLockConflictException,
 )
 from sunbeam.core.common import (
+    AnyAddress,
     BaseStep,
     Result,
     ResultType,
@@ -29,7 +30,10 @@ from sunbeam.core.common import (
     Status,
     StepContext,
     SunbeamException,
+    exclude_ips_from_ranges,
+    ip_in_ranges,
     read_config,
+    split_ip_ranges,
     update_config,
     validate_cidr_or_ip_ranges,
 )
@@ -52,6 +56,7 @@ from sunbeam.core.k8s import (
     K8S_CLOUD_SUFFIX,
     K8S_KUBECONFIG_KEY,
     LOADBALANCER_QUESTION_DESCRIPTION,
+    PINNED_POOL_SOURCE_LABEL,
     K8SError,
     K8SHelper,
     K8SNodeNotFoundError,
@@ -64,7 +69,11 @@ from sunbeam.core.k8s import (
     uncordon,
 )
 from sunbeam.core.manifest import Manifest
-from sunbeam.core.openstack import OPENSTACK_MODEL
+from sunbeam.core.openstack import (
+    INGRESS_ENDPOINT_APPLICATION_MAP,
+    OPENSTACK_MODEL,
+    get_pinned_endpoint_ips,
+)
 from sunbeam.core.questions import (
     PromptQuestion,
     QuestionBank,
@@ -159,6 +168,23 @@ def get_loadbalancer_config(client: Client) -> str | None:
     """Get the load balancer configuration."""
     addons_config = load_addons_config(client)
     return addons_config.get("k8s-addons", {}).get("loadbalancer")
+
+
+def exclude_pinned_ips_from_loadbalancer_range(
+    lb_range: str, pinned_ips: typing.Iterable[AnyAddress]
+) -> str:
+    """Return the k8s load-balancer-cidrs value without the pinned IPs.
+
+    The value is returned untouched when no pinned IP falls in the range, so
+    deployments without pinned endpoint IPs keep their current configuration.
+    Otherwise the remaining ranges are space separated, as expected by the
+    k8s charm.
+    """
+    ranges = split_ip_ranges(lb_range)
+    remaining = exclude_ips_from_ranges(ranges, pinned_ips)
+    if remaining == ranges:
+        return lb_range
+    return " ".join(remaining)
 
 
 class DeployK8SApplicationStep(DeployMachineApplicationStep):
@@ -261,7 +287,15 @@ class DeployK8SApplicationStep(DeployMachineApplicationStep):
 
         lb_range = self._get_loadbalancer_range()
         if lb_range:
-            config_tfvars["load-balancer-cidrs"] = lb_range
+            # IPs pinned to ingress endpoints must not be auto-assigned by the
+            # k8s pool, they are served by a dedicated pool instead
+            # (see EnsurePinnedEndpointIPPoolsStep).
+            config_tfvars["load-balancer-cidrs"] = (
+                exclude_pinned_ips_from_loadbalancer_range(
+                    lb_range,
+                    get_pinned_endpoint_ips(self.client, self.manifest).values(),
+                )
+            )
 
         node_labels = str(config_tfvars.get("node-labels", "")).split(" ")
         node_labels.append("=".join((DEPLOYMENT_LABEL, self.deployment.name)))
@@ -1934,6 +1968,22 @@ class EnsureL2AdvertisementByHostStep(_PerHostK8SResourceStep):
             K8SHelper.get_lightkube_l2_advertisement_resource()
         )
         self.l2_advertisement_namespace = K8SHelper.get_loadbalancer_namespace()
+        self._ip_address_pools = [pool]
+
+    def _get_ip_address_pools(self, kube: "l_client.Client") -> list[str]:
+        """Return the pools to advertise: the pool and its pinned IPs pool."""
+        pinned_pool = K8SHelper.get_pinned_pool_name(self.pool)
+        try:
+            kube.get(
+                self.lbpool_resource,
+                name=pinned_pool,
+                namespace=self.l2_advertisement_namespace,
+            )
+        except l_exceptions.ApiError as e:
+            if e.status.code == 404:
+                return [self.pool]
+            raise
+        return [self.pool, pinned_pool]
 
     def is_skip(self, context: StepContext) -> Result:
         """Check for per-host changes and a legacy advertisement to retire."""
@@ -2026,6 +2076,7 @@ class EnsureL2AdvertisementByHostStep(_PerHostK8SResourceStep):
         if self.network == Networks.PUBLIC:
             nodes = [node for node in nodes if self._has_public_interface(node)]
         self._has_replacement_nodes = bool(nodes)
+        self._ip_address_pools = self._get_ip_address_pools(kube)
         node_names = {node["name"] for node in nodes}
         outdated: list[str] = [node["name"] for node in nodes]
         deleted: list[str] = []
@@ -2061,7 +2112,7 @@ class EnsureL2AdvertisementByHostStep(_PerHostK8SResourceStep):
                 )
                 deleted.append(hostname)
                 continue
-            if self.pool not in l2_ad.spec.get("ipAddressPools", []):
+            if l2_ad.spec.get("ipAddressPools", []) != self._ip_address_pools:
                 LOG.debug(
                     "L2 advertisement %s has wrong allocated ip pool",
                     l2_ad.metadata.name,
@@ -2110,7 +2161,7 @@ class EnsureL2AdvertisementByHostStep(_PerHostK8SResourceStep):
                         ),
                     ),
                     spec={
-                        "ipAddressPools": [self.pool],
+                        "ipAddressPools": self._ip_address_pools,
                         "interfaces": [interface],
                         "nodeSelectors": self._node_selectors(name),
                     },
@@ -2358,5 +2409,361 @@ class PatchServiceExternalTrafficStep(BaseStep):
         except (l_exceptions.ApiError, K8SError) as e:
             LOG.debug("Failed to patch service", exc_info=True)
             return Result(ResultType.FAILED, str(e))
+
+        return Result(ResultType.COMPLETED)
+
+
+class EnsurePinnedEndpointIPPoolsStep(BaseStep):
+    """Keep IPs configured for ingress endpoints out of automatic allocation.
+
+    MetalLB hands a pool's addresses to any LoadBalancer service that does
+    not request a specific IP, so a pinned endpoint IP can be taken by
+    another service before traefik requests it (LP: #2150204). For every
+    pool that should hold a pinned IP, this step removes it from the pool
+    (the k8s charm's pool, or a pool sunbeam manages directly) and moves it
+    to a companion pool that is never used for automatic allocation,
+    advertised wherever the source pool is. IPs no longer pinned are given
+    back.
+
+    Reconciliation is incremental and based on live state (the pool's
+    current addresses and the companion pool's current contents), not on
+    the pool's originally configured range: a pool is only touched when a
+    pin actually needs to move in or out of it, so unrelated live changes
+    to a pool (e.g. a widened range) are preserved. This step is idempotent
+    and must run after every step that (re)configures the pools it manages,
+    including on refresh, join and upgrade paths, not just on first deploy.
+    """
+
+    _POOL_UPDATE_TIMEOUT = 600
+    _POOL_UPDATE_INTERVAL = 10
+
+    @staticmethod
+    def _pool_address(ip: AnyAddress) -> str:
+        return f"{ip}/{ip.max_prefixlen}"
+
+    @staticmethod
+    def _parse_pool_address(address: str) -> AnyAddress:
+        return ipaddress.ip_network(address, strict=False).network_address
+
+    def __init__(
+        self,
+        deployment: Deployment,
+        client: Client,
+        jhelper: JujuHelper,
+        model: str,
+    ):
+        super().__init__(
+            "Reserve endpoint IPs",
+            "Reserving IPs configured for ingress endpoints",
+        )
+        self.deployment = deployment
+        self.client = client
+        self.jhelper = jhelper
+        self.model = model
+        self.k8s_pool = deployment.internal_ip_pool
+        self.namespace = K8SHelper.get_loadbalancer_namespace()
+        self.lbpool_resource = K8SHelper.get_lightkube_loadbalancer_resource()
+        self.l2_advertisement_resource = (
+            K8SHelper.get_lightkube_l2_advertisement_resource()
+        )
+        self.pinned_ips: dict[str, AnyAddress] = {}
+        self.existing_pinned_pools: list = []
+
+    def k8s_loadbalancer_range(self) -> str | None:
+        """Return the range configured for the k8s charm's pool.
+
+        Used only to classify which pool a pinned IP belongs to; the actual
+        live contents of the pool are read separately, so a live change to
+        this range unrelated to pinning is never overwritten.
+        """
+        return get_loadbalancer_config(self.client)
+
+    def extra_pool_ranges(self) -> dict[str, list[str]]:
+        """Return the configured ranges of the pools managed by sunbeam.
+
+        Same classification role as ``k8s_loadbalancer_range``, for pools
+        other than the k8s charm's one (e.g. MAAS public/storage pools).
+        """
+        return {}
+
+    def source_ranges(self) -> dict[str, list[str]]:
+        """Return the classification ranges of every pool this step manages."""
+        ranges: dict[str, list[str]] = {}
+        if k8s_range := self.k8s_loadbalancer_range():
+            ranges[self.k8s_pool] = split_ip_ranges(k8s_range)
+        ranges.update(self.extra_pool_ranges())
+        return ranges
+
+    def _list_existing_pinned_pools(self) -> list:
+        pools = self.kube.list(
+            self.lbpool_resource,
+            namespace=self.namespace,
+            labels={"app.kubernetes.io/managed-by": self.deployment.name},
+        )
+        return [
+            pool
+            for pool in pools
+            if pool.metadata
+            and pool.metadata.labels
+            and PINNED_POOL_SOURCE_LABEL in pool.metadata.labels
+        ]
+
+    def is_skip(self, context: StepContext) -> Result:
+        """Skip when no IP is pinned and no pinned IPs pool is left over."""
+        self.pinned_ips = get_pinned_endpoint_ips(self.client)
+        try:
+            self.kube = get_kube_client(self.client, self.namespace)
+            self.existing_pinned_pools = self._list_existing_pinned_pools()
+        except KubeClientError as e:
+            return Result(ResultType.FAILED, str(e))
+        except l_exceptions.ApiError as e:
+            LOG.debug("Failed to list IP address pools", exc_info=True)
+            return Result(ResultType.FAILED, str(e))
+
+        if not self.pinned_ips and not self.existing_pinned_pools:
+            return Result(ResultType.SKIPPED)
+        return Result(ResultType.COMPLETED)
+
+    def _find_conflicts(self) -> list[str]:
+        """Return the pinned IPs already used by another LoadBalancer service."""
+        conflicts = []
+        services = self.kube.list(core_v1.Service, namespace="*")
+        for service in services:
+            if not service.spec or service.spec.type != "LoadBalancer":
+                continue
+            if not service.metadata or not service.status:
+                continue
+            load_balancer = service.status.loadBalancer
+            ingresses = load_balancer.ingress if load_balancer else None
+            for ingress in ingresses or []:
+                if not ingress.ip:
+                    continue
+                for endpoint, ip in self.pinned_ips.items():
+                    if ingress.ip != str(ip):
+                        continue
+                    application = INGRESS_ENDPOINT_APPLICATION_MAP[endpoint]
+                    if service.metadata.namespace == OPENSTACK_MODEL and (
+                        service.metadata.name in (application, f"{application}-lb")
+                    ):
+                        continue
+                    conflicts.append(
+                        f"IP {ip} configured for the {endpoint} endpoint is "
+                        "already used by LoadBalancer service "
+                        f"{service.metadata.namespace}/{service.metadata.name}"
+                    )
+        return conflicts
+
+    def _get_pool(self, name: str):
+        try:
+            return self.kube.get(
+                self.lbpool_resource, name=name, namespace=self.namespace
+            )
+        except l_exceptions.ApiError as e:
+            if e.status.code == 404:
+                return None
+            raise
+
+    def _set_pool_addresses(self, pool, addresses: list[str]) -> None:
+        if pool.spec.get("addresses") == addresses:
+            return
+        pool.spec["addresses"] = addresses
+        self.kube.replace(pool)
+
+    def _get_live_ranges(self, source: str) -> list[str] | None:
+        """Return the current live addresses of ``source``.
+
+        None if the pool does not exist yet (nothing to reconcile there
+        until the step that creates it has run).
+        """
+        if source == self.k8s_pool:
+            config = self.jhelper.get_app_config(APPLICATION, self.model)
+            cidrs = config.get("load-balancer-cidrs")
+            return split_ip_ranges(cidrs) if cidrs else []
+        pool = self._get_pool(source)
+        if pool is None:
+            return None
+        return list(pool.spec.get("addresses", []))
+
+    def _set_live_ranges(self, source: str, ranges: list[str]) -> None:
+        """Write new live addresses to ``source``."""
+        if source == self.k8s_pool:
+            cidrs = " ".join(ranges)
+            config = self.jhelper.get_app_config(APPLICATION, self.model)
+            if config.get("load-balancer-cidrs") != cidrs:
+                self.jhelper.set_app_config(
+                    APPLICATION, self.model, {"load-balancer-cidrs": cidrs}
+                )
+            return
+        pool = self._get_pool(source)
+        if pool is not None:
+            self._set_pool_addresses(pool, ranges)
+
+    def _wait_for_pool_without(
+        self, name: str, ips: typing.Iterable[AnyAddress]
+    ) -> None:
+        """Wait until the pool no longer holds any of ``ips``."""
+        ips = list(ips)
+        if not ips:
+            return
+        for attempt in tenacity.Retrying(
+            wait=tenacity.wait_fixed(self._POOL_UPDATE_INTERVAL),
+            stop=tenacity.stop_after_delay(self._POOL_UPDATE_TIMEOUT),
+            retry=tenacity.retry_if_exception_type(tenacity.TryAgain),
+            reraise=True,
+        ):
+            with attempt:
+                ranges = self._get_live_ranges(name)
+                if ranges is None:
+                    return
+                if any(ip_in_ranges(ip, ranges) for ip in ips):
+                    raise tenacity.TryAgain()
+
+    def _reconcile_companion_pool(self, source: str, ips: set[AnyAddress]) -> None:
+        """Create, update or delete the companion pool of ``source``."""
+        name = K8SHelper.get_pinned_pool_name(source)
+        if not ips:
+            if self._get_pool(name) is not None:
+                self.kube.delete(self.lbpool_resource, name, namespace=self.namespace)
+            return
+        self.kube.apply(
+            self.lbpool_resource(
+                metadata=meta_v1.ObjectMeta(
+                    name=name,
+                    namespace=self.namespace,
+                    labels={
+                        "app.kubernetes.io/managed-by": self.deployment.name,
+                        PINNED_POOL_SOURCE_LABEL: source,
+                    },
+                ),
+                spec={
+                    "addresses": sorted(self._pool_address(ip) for ip in ips),
+                    "autoAssign": False,
+                },
+            ),
+            field_manager=self.deployment.name,
+            force=True,
+        )
+
+    def _update_l2_advertisements(self, has_companion: dict[str, bool]) -> None:
+        """Advertise each pinned IPs pool wherever its source pool is."""
+        l2_advertisements = self.kube.list(
+            self.l2_advertisement_resource,
+            namespace=self.namespace,
+            labels={"app.kubernetes.io/managed-by": self.deployment.name},
+        )
+        for l2_ad in l2_advertisements:
+            if not l2_ad.metadata or not l2_ad.metadata.name or not l2_ad.spec:
+                continue
+            pools = l2_ad.spec.get("ipAddressPools", [])
+            for source, companion_exists in has_companion.items():
+                if source not in pools:
+                    continue
+                expected = [source]
+                if companion_exists:
+                    expected.append(K8SHelper.get_pinned_pool_name(source))
+                if pools != expected:
+                    self.kube.patch(
+                        self.l2_advertisement_resource,
+                        l2_ad.metadata.name,
+                        {"spec": {"ipAddressPools": expected}},
+                        namespace=self.namespace,
+                        patch_type=l_patch_type.PatchType.MERGE,
+                    )
+                break
+
+    def _reconcile_pool(
+        self,
+        source: str,
+        desired: set[AnyAddress],
+        existing: set[AnyAddress],
+    ) -> bool | None:
+        """Move pins in/out of ``source`` as needed.
+
+        Returns whether a companion pool exists for ``source`` afterwards,
+        or None if ``source`` does not exist yet.
+        """
+        to_carve_out = desired - existing
+        to_restore = existing - desired
+        if not to_carve_out and not to_restore:
+            return bool(existing)
+
+        live_ranges = self._get_live_ranges(source)
+        if live_ranges is None:
+            LOG.debug("Pool %s not found yet, skipping", source)
+            return None
+
+        # Safe ordering under MetalLB's no-overlap rule, so an IP is never
+        # claimed by two pools at once: shrink the source first (dropping
+        # the newly pinned IPs), only then let the companion pool claim
+        # them; only then widen the source back for the released IPs (the
+        # companion pool has already dropped them by that point).
+        intermediate = live_ranges
+        if to_carve_out:
+            intermediate = exclude_ips_from_ranges(live_ranges, to_carve_out)
+            self._set_live_ranges(source, intermediate)
+            if source == self.k8s_pool:
+                self._wait_for_pool_without(source, to_carve_out)
+
+        new_companion = (existing - to_restore) | to_carve_out
+        self._reconcile_companion_pool(source, new_companion)
+
+        if to_restore:
+            final = [*intermediate, *(self._pool_address(ip) for ip in to_restore)]
+            self._set_live_ranges(source, final)
+
+        return bool(new_companion)
+
+    def run(self, context: StepContext) -> Result:
+        """Move pinned IPs to dedicated pools, incrementally."""
+        try:
+            source_ranges = self.source_ranges()
+        except ValueError as e:
+            LOG.debug("Failed to get load balancer ranges", exc_info=True)
+            return Result(ResultType.FAILED, str(e))
+
+        pinned = list(dict.fromkeys(self.pinned_ips.values()))
+        companion_by_source: dict[str, set[AnyAddress]] = {}
+        for pool in self.existing_pinned_pools:
+            source = pool.metadata.labels[PINNED_POOL_SOURCE_LABEL]
+            companion_by_source[source] = {
+                self._parse_pool_address(address)
+                for address in pool.spec.get("addresses", [])
+            }
+
+        try:
+            conflicts = self._find_conflicts()
+            if conflicts:
+                return Result(
+                    ResultType.FAILED,
+                    "; ".join(conflicts)
+                    + ". Configure another IP for the endpoint, or free this IP"
+                    " first.",
+                )
+
+            has_companion: dict[str, bool] = {}
+            for source, ranges in source_ranges.items():
+                desired = {ip for ip in pinned if ip_in_ranges(ip, ranges)}
+                existing = companion_by_source.get(source, set())
+                if ranges and desired and not exclude_ips_from_ranges(ranges, desired):
+                    return Result(
+                        ResultType.FAILED,
+                        f"All addresses of the {source} load balancer pool are "
+                        "configured for ingress endpoints, at least one must "
+                        "be left for the other LoadBalancer services",
+                    )
+                companion_exists = self._reconcile_pool(source, desired, existing)
+                if companion_exists is not None:
+                    has_companion[source] = companion_exists
+
+            self._update_l2_advertisements(has_companion)
+        except (l_exceptions.ApiError, JujuException) as e:
+            LOG.debug("Failed to reserve endpoint IPs", exc_info=True)
+            return Result(ResultType.FAILED, str(e))
+        except tenacity.TryAgain:
+            return Result(
+                ResultType.FAILED,
+                "Timed out waiting for a pinned IP to be removed from its "
+                "load balancer pool",
+            )
 
         return Result(ResultType.COMPLETED)
