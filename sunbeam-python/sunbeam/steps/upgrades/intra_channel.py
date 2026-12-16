@@ -32,6 +32,7 @@ from sunbeam.core.manifest import Manifest
 from sunbeam.core.openstack import OPENSTACK_MODEL
 from sunbeam.core.terraform import TerraformInitStep
 from sunbeam.features.interface.v1.base import is_maas_deployment
+from sunbeam.steps.chrony import DeployChronyClientInfraStep
 from sunbeam.steps.cinder_volume import (
     DeployCinderVolumeApplicationStep,
     get_cinder_volume_config,
@@ -626,6 +627,12 @@ class LatestInChannelCoordinator(UpgradeCoordinator):
             maas_client = MaasClient.from_deployment(self.deployment)
             plan.extend(
                 [
+                    # Introduce / reconcile time synchronization on infra hosts.
+                    DeployChronyClientInfraStep(
+                        self.jhelper,
+                        self.manifest,
+                        self.deployment.infra_model,  # type: ignore [attr-defined]
+                    ),
                     MaasCreateLoadBalancerIPPoolsStep(
                         self.deployment,  # type: ignore [arg-type]
                         self.client,

@@ -25,6 +25,7 @@ from sunbeam.core.juju import (
 from sunbeam.core.manifest import CharmManifest
 from sunbeam.core.openstack import OPENSTACK_MODEL
 from sunbeam.core.terraform import TerraformInitStep
+from sunbeam.steps.chrony import DeployChronyClientInfraStep
 from sunbeam.steps.cinder_volume import DeployCinderVolumeApplicationStep
 from sunbeam.steps.hypervisor import ReapplyHypervisorTerraformPlanStep
 from sunbeam.steps.k8s import (
@@ -971,6 +972,24 @@ class TestLatestInChannelCoordinator:
         assert OpenStackPatchLoadBalancerServicesIPPoolStep not in step_types
 
     @patch(f"{_INTRA_CHANNEL}.is_maas_deployment")
+    def test_get_plan_reapplies_features_after_chrony_client(self, mock_is_maas):
+        """Feature hooks (observability cos-agent relations) run after chrony.
+
+        UpgradeFeatures re-runs the observability enable plans, which relate
+        chrony-client to the collector; it must come after chrony is deployed.
+        """
+        mock_is_maas.return_value = False
+
+        plan = LatestInChannelCoordinator(
+            self.deployment, self.client, self.jhelper, self.manifest
+        ).get_plan()
+
+        step_types = [type(step) for step in plan]
+        assert step_types.index(DeploySunbeamMachineApplicationStep) < (
+            step_types.index(UpgradeFeatures)
+        )
+
+    @patch(f"{_INTRA_CHANNEL}.is_maas_deployment")
     def test_get_plan_maas_includes_lb_ip_pool_step(self, mock_is_maas):
         """MAAS deployment plan should include LB IP pool and pool management steps."""
         mock_is_maas.return_value = True
@@ -1022,6 +1041,11 @@ class TestLatestInChannelCoordinator:
         # k8s charm refresh is handled by `sunbeam cluster refresh k8s`, not here
         assert (
             mock_maas_steps_module.MaasDeployK8SApplicationStep.return_value not in plan
+        )
+        # Infra chrony-client is reconciled before feature hooks re-relate it
+        # to the observability collector.
+        assert step_types.index(DeployChronyClientInfraStep) < step_types.index(
+            UpgradeFeatures
         )
 
     @patch(f"{_INTRA_CHANNEL}.is_maas_deployment")
