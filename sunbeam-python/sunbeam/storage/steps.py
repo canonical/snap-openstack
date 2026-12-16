@@ -521,6 +521,82 @@ def prompt_backend_config(
     return variables
 
 
+class ReapplyStorageBackendsStep(BaseStep):
+    """Reapply the shared backend plan using the saved configuration."""
+
+    def __init__(self, deployment: Deployment, jhelper: JujuHelper, manifest: Manifest):
+        super().__init__(
+            "Reapply storage backends", "Reapplying the storage backend plan"
+        )
+        self.deployment = deployment
+        self.jhelper = jhelper
+        self.manifest = manifest
+
+    @tenacity.retry(
+        wait=tenacity.wait_fixed(60),
+        stop=tenacity.stop_after_delay(300),
+        retry=tenacity.retry_if_exception_type(TerraformStateLockedException),
+        retry_error_callback=friendly_terraform_lock_retry_callback,
+    )
+    def run(self, context: StepContext) -> Result:
+        """Apply the saved plan once for all registered backends."""
+        client = self.deployment.get_client()
+        try:
+            backends = client.cluster.get_storage_backends().root
+            if not backends:
+                return Result(ResultType.SKIPPED, "No storage backends registered")
+
+            backend = self.deployment.get_storage_manager().get_backend(
+                backends[0].type
+            )
+            tfvars = read_config(client, backend.tfvar_config_key)
+            saved = tfvars.get("backends", {})
+            if not isinstance(saved, dict):
+                return Result(
+                    ResultType.FAILED,
+                    "Invalid saved storage backend variables. "
+                    "Restore the saved variables and retry cluster refresh.",
+                )
+            registered = {item.name for item in backends}
+            if saved.keys() != registered:
+                missing = ", ".join(sorted(registered - saved.keys())) or "none"
+                unregistered = ", ".join(sorted(saved.keys() - registered)) or "none"
+                return Result(
+                    ResultType.FAILED,
+                    f"Storage backend configuration is inconsistent. "
+                    f"Missing saved variables for: {missing}. "
+                    f"Saved variables without a registration: {unregistered}. "
+                    "Compare 'sunbeam storage list' with the saved Terraform "
+                    "variables and reconcile the affected backends before retrying.",
+                )
+
+            tfvars.pop("_computed_keys", None)
+            _fill_missing_cinder_volume_bases(
+                tfvars, self.jhelper, self.deployment.openstack_machines_model
+            )
+            backend.register_terraform_plan(self.deployment)
+            tfhelper = self.deployment.get_tfhelper(backend.tfplan)
+            tfhelper.init()
+            tfhelper.update_tfvars_and_apply_tf(
+                client,
+                self.manifest,
+                tfvar_config=backend.tfvar_config_key,
+                override_tfvars=tfvars,
+                reporter=context.reporter,
+            )
+        except (
+            ConfigItemNotFoundException,
+            JujuException,
+            OSError,
+            RemoteException,
+            RequestException,
+            TerraformException,
+            ValueError,
+        ) as e:
+            return Result(ResultType.FAILED, f"Unable to reapply storage backends: {e}")
+        return Result(ResultType.COMPLETED)
+
+
 class BaseStorageBackendDeployStep(BaseStep):
     """Base class for storage backend deployment steps.
 

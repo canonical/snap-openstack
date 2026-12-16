@@ -19,12 +19,14 @@ from sunbeam.core.juju import JujuException
 from sunbeam.core.openstack import OPENSTACK_MODEL
 from sunbeam.core.questions import PasswordPromptQuestion, PromptQuestion
 from sunbeam.core.steps import DeployMachineApplicationStep
+from sunbeam.core.terraform import TerraformStateLockedException
 from sunbeam.steps.cinder_volume import CINDER_VOLUME_APP_TIMEOUT
 from sunbeam.storage.models import BackendValidationException, SecretDictField
 from sunbeam.storage.steps import (
     BaseStorageBackendDeployStep,
     DeploySpecificCinderVolumeStep,
     DestroySpecificCinderVolumeStep,
+    ReapplyStorageBackendsStep,
     RemoveCinderVolumeSaasStep,
     basemodel_validator,
     generate_questions_from_config,
@@ -59,6 +61,59 @@ class SampleConfig(pydantic.BaseModel):
         if getattr(self, "required_field", None) == 13:
             raise ValueError("thirteen is not allowed")
         return self
+
+
+@pytest.mark.parametrize(
+    "registered, saved, expected, locked",
+    [
+        ([], [], ResultType.SKIPPED, False),
+        (["first", "second"], ["first", "orphan"], ResultType.FAILED, False),
+        (["first", "second"], ["first", "second"], ResultType.COMPLETED, False),
+        (["first", "second"], ["first", "second"], ResultType.COMPLETED, True),
+    ],
+)
+@patch("sunbeam.storage.steps.read_config")
+def test_reapply_shared_storage_plan(
+    read_config, step_context, registered, saved, expected, locked
+):
+    deployment = Mock()
+    client = deployment.get_client.return_value
+    client.cluster.get_storage_backends.return_value.root = [
+        SimpleNamespace(name=name, type="test") for name in registered
+    ]
+    tfvars = {"backends": {name: {} for name in saved}}
+    read_config.return_value = tfvars
+    backend = deployment.get_storage_manager.return_value.get_backend.return_value
+    helper = deployment.get_tfhelper.return_value
+    manifest = Mock()
+    step = ReapplyStorageBackendsStep(deployment, Mock(), manifest)
+    if locked:
+        helper.update_tfvars_and_apply_tf.side_effect = [
+            TerraformStateLockedException("state locked"),
+            None,
+        ]
+
+    with patch.object(ReapplyStorageBackendsStep.run.retry, "sleep") as sleep:
+        result = step.run(step_context)
+    assert result.result_type == expected
+    if expected == ResultType.COMPLETED:
+        attempts = 2 if locked else 1
+        assert backend.register_terraform_plan.call_count == attempts
+        assert helper.init.call_count == attempts
+        assert helper.update_tfvars_and_apply_tf.call_count == attempts
+        assert sleep.call_count == attempts - 1
+        helper.update_tfvars_and_apply_tf.assert_called_with(
+            client,
+            manifest,
+            tfvar_config=backend.tfvar_config_key,
+            override_tfvars=tfvars,
+            reporter=step_context.reporter,
+        )
+    else:
+        deployment.get_tfhelper.assert_not_called()
+        if expected == ResultType.FAILED:
+            assert "Missing saved variables for: second" in result.message
+            assert "Saved variables without a registration: orphan" in result.message
 
 
 class TestDestroySpecificCinderVolumeStep:

@@ -51,7 +51,10 @@ from sunbeam.steps.upgrades.intra_channel import (
     ReapplyInfraModelConfigStep,
     RefreshSnapStep,
 )
-from sunbeam.storage.steps import DeploySpecificCinderVolumeStep
+from sunbeam.storage.steps import (
+    DeploySpecificCinderVolumeStep,
+    ReapplyStorageBackendsStep,
+)
 
 _INTRA_CHANNEL = "sunbeam.steps.upgrades.intra_channel"
 
@@ -1200,6 +1203,7 @@ class TestLatestInChannelCoordinator:
         ).get_plan()
 
         assert not any(isinstance(s, DeploySpecificCinderVolumeStep) for s in plan)
+        assert sum(isinstance(s, ReapplyStorageBackendsStep) for s in plan) == 1
         manager.assert_not_called()
 
     @pytest.mark.parametrize("backend_count", [1, 2])
@@ -1238,6 +1242,7 @@ class TestLatestInChannelCoordinator:
             s for s in plan if isinstance(s, DeploySpecificCinderVolumeStep)
         ]
         assert len(deploy_steps) == 1
+        assert not any(isinstance(s, ReapplyStorageBackendsStep) for s in plan)
         backend.register_terraform_plan.assert_called_once_with(self.deployment)
         deploy = deploy_steps[0]
         refresh = next(s for s in plan if isinstance(s, RefreshSnapStep))

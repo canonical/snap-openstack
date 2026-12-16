@@ -106,6 +106,33 @@ class InstanceRecoveryFeature(OpenStackControlPlaneFeature):
 
         super().pre_enable(deployment, config, show_hints)
 
+    def _consul_client_plan(
+        self, deployment: Deployment, jhelper: JujuHelper
+    ) -> list[BaseStep]:
+        tfhelper = deployment.get_tfhelper(self.tf_plan_consul_client)
+        return [
+            TerraformInitStep(tfhelper),
+            consul.DeployConsulClientStep(
+                deployment,
+                tfhelper,
+                deployment.get_tfhelper(self.tfplan),
+                jhelper,
+                self.manifest,
+            ),
+        ]
+
+    def upgrade_hook(
+        self,
+        deployment: Deployment,
+        upgrade_release: bool = False,
+        show_hints: bool = False,
+    ) -> None:
+        """Reapply the Consul client plan during an in-channel refresh."""
+        if upgrade_release:
+            return
+        jhelper = JujuHelper(deployment.juju_controller)
+        run_plan(self._consul_client_plan(deployment, jhelper), console, show_hints)
+
     def run_enable_plans(
         self, deployment: Deployment, config: FeatureConfig, show_hints: bool
     ) -> None:
@@ -113,7 +140,6 @@ class InstanceRecoveryFeature(OpenStackControlPlaneFeature):
         tfhelper = deployment.get_tfhelper(self.tfplan)
         tfhelper_openstack = deployment.get_tfhelper("openstack-plan")
         tfhelper_hypervisor = deployment.get_tfhelper("hypervisor-plan")
-        tfhelper_consul_client = deployment.get_tfhelper(self.tf_plan_consul_client)
         jhelper = JujuHelper(deployment.juju_controller)
 
         # This feature reapplys the openstack plan: make sure that apply
@@ -196,19 +222,7 @@ class InstanceRecoveryFeature(OpenStackControlPlaneFeature):
                     ),
                 ]
             )
-        plan2.extend(
-            [
-                TerraformInitStep(tfhelper_consul_client),
-                consul.DeployConsulClientStep(
-                    deployment=deployment,
-                    # feature=self,
-                    tfhelper=tfhelper_consul_client,
-                    openstack_tfhelper=tfhelper,
-                    jhelper=jhelper,
-                    manifest=self.manifest,
-                ),
-            ]
-        )
+        plan2.extend(self._consul_client_plan(deployment, jhelper))
         run_plan(plan2, console, show_hints)
 
         openstack_tf_output = tfhelper_openstack.output()

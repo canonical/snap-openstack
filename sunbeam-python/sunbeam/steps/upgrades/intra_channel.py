@@ -70,6 +70,7 @@ from sunbeam.storage.manager import StorageBackendManager
 from sunbeam.storage.steps import (
     PRINCIPAL_NON_HA_APPLICATION,
     DeploySpecificCinderVolumeStep,
+    ReapplyStorageBackendsStep,
 )
 
 LOG = logging.getLogger(__name__)
@@ -762,9 +763,15 @@ class LatestInChannelCoordinator(UpgradeCoordinator):
                     self.manifest,
                     self.deployment.openstack_machines_model,
                 ),
-                UpgradeFeatures(self.deployment, upgrade_release=False),
             ]
         )
+        # The earlier non-HA apply already covers every backend in the shared
+        # plan. An HA-only deployment still needs the shared plan reapplied.
+        if non_ha_backend is None:
+            plan.append(
+                ReapplyStorageBackendsStep(self.deployment, self.jhelper, self.manifest)
+            )
+        plan.append(UpgradeFeatures(self.deployment, upgrade_release=False))
 
         return plan
 

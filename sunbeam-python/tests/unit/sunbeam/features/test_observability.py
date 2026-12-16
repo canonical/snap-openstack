@@ -869,21 +869,25 @@ def remote_cos_model_names(jhelper):
 
 @pytest.mark.usefixtures("remote_cos_model_names")
 class TestIntegrateRemoteCosOffersStep:
+    @pytest.fixture()
+    def external_feature(self):
+        return observability_feature.ExternalObservabilityFeature()
+
     @pytest.mark.parametrize("maas", [False, True])
     @pytest.mark.parametrize("loki_offer", ["", "remotecos:admin/loki"])
     def test_run_integrates_all_collectors(
         self,
         deployment,
         jhelper,
-        observabilityfeature,
+        external_feature,
         run,
         step_context,
         maas,
         loki_offer,
     ):
-        observabilityfeature.grafana_offer_url = "remotecos:admin/grafana"
-        observabilityfeature.prometheus_offer_url = "remotecos:admin/prometheus"
-        observabilityfeature.loki_offer_url = loki_offer
+        external_feature.grafana_offer_url = "remotecos:admin/grafana"
+        external_feature.prometheus_offer_url = "remotecos:admin/prometheus"
+        external_feature.loki_offer_url = loki_offer
         deployment.openstack_machines_model = "openstack-machines"
         deployment.infra_model = "openstack-infra"
         targets = [
@@ -912,7 +916,7 @@ class TestIntegrateRemoteCosOffersStep:
             ),
         ):
             step = observability_feature.IntegrateRemoteCosOffersStep(
-                deployment, observabilityfeature, jhelper
+                deployment, external_feature, jhelper
             )
             result = step.run(step_context)
 
@@ -928,6 +932,90 @@ class TestIntegrateRemoteCosOffersStep:
             for model, app in targets
         ]
         assert result.result_type == ResultType.COMPLETED
+
+    def test_refresh_uses_saved_offer_urls(
+        self, deployment, jhelper, external_feature, read_config_obs, step_context
+    ):
+        deployment.openstack_machines_model = "openstack-machines"
+        offers = {
+            "grafana-dashboards-provider": "cos:admin/cos.grafana",
+            "send-remote-write": "cos:admin/cos.prometheus",
+            "send-loki-logs": "cos:admin/cos.loki",
+        }
+        read_config_obs.return_value = {"provider": "EXTERNAL", "offer_urls": offers}
+        step = observability_feature.IntegrateRemoteCosOffersStep(
+            deployment, external_feature, jhelper
+        )
+
+        with patch.object(step, "integrate") as integrate:
+            assert step.run(step_context).result_type == ResultType.COMPLETED
+
+        jhelper.get_model_status.assert_not_called()
+        assert integrate.call_count == 9
+        for endpoint, offer in offers.items():
+            integrate.assert_any_call(
+                "admin/openstack", f"opentelemetry-collector-infra:{endpoint}", offer
+            )
+
+    @pytest.mark.parametrize("ambiguous", [False, True])
+    def test_legacy_refresh_recovers_offers_from_each_model(
+        self,
+        deployment,
+        jhelper,
+        external_feature,
+        read_config_obs,
+        step_context,
+        ambiguous,
+    ):
+        deployment.openstack_machines_model = "openstack-machines"
+        read_config_obs.return_value = {"provider": "EXTERNAL"}
+        models = ("openstack", "openstack-machines")
+        statuses = {}
+        for model in models:
+            aliases = {
+                "grafana-dashboards-provider": f"{model}-grafana",
+                "send-remote-write": f"{model}-prometheus",
+                "send-loki-logs": f"{model}-loki",
+            }
+            collector_relations = {
+                endpoint: [AppStatusRelation(related_app=alias)]
+                for endpoint, alias in aliases.items()
+            }
+            app_endpoints = dict.fromkeys(aliases.values())
+            if ambiguous and model == "openstack-machines":
+                collector_relations["send-loki-logs"].append(
+                    AppStatusRelation(related_app="other-loki")
+                )
+                app_endpoints["other-loki"] = None
+            statuses[model] = Mock(
+                apps={"opentelemetry-collector": Mock(relations=collector_relations)},
+                app_endpoints=app_endpoints,
+            )
+        jhelper.get_model_status.side_effect = statuses.__getitem__
+        step = observability_feature.IntegrateRemoteCosOffersStep(
+            deployment, external_feature, jhelper
+        )
+
+        with patch.object(step, "integrate") as integrate:
+            result = step.run(step_context)
+
+        if ambiguous:
+            assert result.result_type == ResultType.FAILED
+            assert "sunbeam enable observability external" in result.message
+            integrate.assert_not_called()
+        else:
+            assert result.result_type == ResultType.COMPLETED
+            assert integrate.call_count == 9
+            integrate.assert_any_call(
+                "admin/openstack",
+                "opentelemetry-collector-infra:send-loki-logs",
+                "openstack-loki",
+            )
+            integrate.assert_any_call(
+                "admin/openstack-machines",
+                "opentelemetry-collector:send-loki-logs",
+                "openstack-machines-loki",
+            )
 
     def test_run(
         self, deployment, jhelper, observabilityfeature, snap, run, step_context
@@ -1469,6 +1557,30 @@ class TestCosStorage:
 
 class TestObservabilityFeaturePostEnable:
     """Test the post_enable grant access logic."""
+
+    def test_external_offer_urls_are_persisted(
+        self, deployment, update_config, juju_helper_obs
+    ):
+        feature = observability_feature.ExternalObservabilityFeature()
+        feature.grafana_offer_url = "cos:admin/cos.grafana"
+        feature.prometheus_offer_url = "cos:admin/cos.prometheus"
+        feature.loki_offer_url = "cos:admin/cos.loki"
+        deployment.get_client.return_value.cluster.list_juju_users.return_value = []
+
+        feature.post_enable(deployment, MagicMock(), show_hints=False)
+
+        update_config.assert_called_once_with(
+            deployment.get_client.return_value,
+            observability_feature.OBSERVABILITY_FEATURE_KEY,
+            {
+                "provider": "EXTERNAL",
+                "offer_urls": {
+                    "grafana-dashboards-provider": "cos:admin/cos.grafana",
+                    "send-remote-write": "cos:admin/cos.prometheus",
+                    "send-loki-logs": "cos:admin/cos.loki",
+                },
+            },
+        )
 
     def test_manifest_tfvar_map_supports_collector_base_and_storage(self):
         """OpenStack plan maps the collector charm base and storage to tfvars."""

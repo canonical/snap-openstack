@@ -1336,7 +1336,7 @@ class CreateAmphoraResourcesStep(BaseStep):
         variables[_SUBNET_KEY] = outputs.get("lb-mgmt-subnet-id") or variables.get(
             _SUBNET_KEY, ""
         )
-        if not variables.get(_SECGROUPS_KEY):
+        if create_secgroups or not variables.get(_SECGROUPS_KEY):
             mgmt_sg = outputs.get("lb-mgmt-secgroup-id", "")
             # Only the Amphora management security group belongs in
             # amp-secgroup-list.  The health-manager security group
@@ -1344,7 +1344,7 @@ class CreateAmphoraResourcesStep(BaseStep):
             # for Amphora VM ports, so it is not passed to the charm.
             if mgmt_sg:
                 variables[_SECGROUPS_KEY] = [mgmt_sg]
-        if not variables.get(_HEALTH_SECGROUP_KEY):
+        if create_secgroups or not variables.get(_HEALTH_SECGROUP_KEY):
             health_sg = outputs.get("lb-health-secgroup-id", "")
             if health_sg:
                 variables[_HEALTH_SECGROUP_KEY] = health_sg
@@ -1859,6 +1859,67 @@ class LoadbalancerFeature(OpenStackControlPlaneFeature):
             ]
             run_plan(plan, console, show_hints)
             click.echo("Octavia Amphora configuration applied.")
+
+    def upgrade_hook(
+        self,
+        deployment: Deployment,
+        upgrade_release: bool = False,
+        show_hints: bool = False,
+    ) -> None:
+        """Reapply the plans for an already configured Amphora deployment."""
+        if upgrade_release:
+            return
+
+        saved = questions.load_answers(deployment.get_client(), AMPHORA_CONFIG_SECTION)
+        config = LoadbalancerAmphoraConfig(**saved)
+        if not (
+            config.amphora_enabled
+            and config.lb_mgmt_network_id
+            and config.lb_mgmt_subnet_id
+        ):
+            return
+
+        client = deployment.get_client()
+        try:
+            setup_vars = read_config(client, LOADBALANCER_SETUP_CONFIG_KEY)
+        except ConfigItemNotFoundException:
+            setup_vars = {}
+
+        if setup_vars:
+            setup_tfhelper = deployment.get_tfhelper(self.setup_tfplan)
+            credentials = retrieve_admin_credentials(
+                deployment.get_juju_helper(keystone=True), deployment, OPENSTACK_MODEL
+            )
+            setup_tfhelper.reload_env(credentials | {"OS_INSECURE": "true"})
+            run_plan(
+                [
+                    TerraformInitStep(setup_tfhelper),
+                    CreateAmphoraResourcesStep(
+                        deployment, setup_tfhelper, self.manifest
+                    ),
+                ],
+                console,
+                show_hints,
+            )
+
+        tfhelper = deployment.get_tfhelper(self.cni_tfplan)
+        jhelper = JujuHelper(deployment.juju_controller)
+        plan: list[BaseStep] = [
+            TerraformInitStep(tfhelper),
+            DeployAmphoraInfraStep(deployment, tfhelper, jhelper, self.manifest),
+        ]
+        # Reconcile Octavia even on a retry after the setup outputs were saved.
+        if setup_vars:
+            openstack_tfhelper = deployment.get_tfhelper(self.tfplan)
+            plan.extend(
+                [
+                    TerraformInitStep(openstack_tfhelper),
+                    UpdateOctaviaAmphoraConfigStep(
+                        deployment, openstack_tfhelper, jhelper, self.manifest
+                    ),
+                ]
+            )
+        run_plan(plan, console, show_hints)
 
     def configure_hook(
         self,
