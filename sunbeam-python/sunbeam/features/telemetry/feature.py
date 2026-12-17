@@ -7,9 +7,9 @@ import click
 from packaging.version import Version
 from rich.console import Console
 
-from sunbeam.core.common import BaseStep, run_plan
+from sunbeam.core.common import BaseStep, ResultType, get_step_result, run_plan
 from sunbeam.core.deployment import Deployment
-from sunbeam.core.juju import JujuHelper
+from sunbeam.core.juju import ApplicationReadiness, JujuHelper
 from sunbeam.core.manifest import (
     AddManifestStep,
     CharmManifest,
@@ -25,9 +25,11 @@ from sunbeam.features.interface.v1.openstack import (
     TerraformPlanLocation,
 )
 from sunbeam.steps.cinder_volume import DeployCinderVolumeApplicationStep
+from sunbeam.steps.hypervisor import APPLICATION as HYPERVISOR_APP
 from sunbeam.steps.hypervisor import ReapplyHypervisorTerraformPlanStep
 from sunbeam.steps.juju import RemoveSaasApplicationsStep
 from sunbeam.steps.openstack import ValidateInfraAppsStep
+from sunbeam.steps.readiness import WaitForFeatureReadyStep, application_readiness
 from sunbeam.storage.manager import StorageBackendManager
 from sunbeam.storage.steps import (
     PRINCIPAL_HA_APPLICATION,
@@ -38,6 +40,8 @@ from sunbeam.versions import OPENSTACK_CHANNEL
 
 LOG = logging.getLogger(__name__)
 console = Console()
+TELEMETRY_DEPLOY_TIMEOUT = 1800  # 30 minutes
+TELEMETRY_READINESS_TIMEOUT = 1800  # 30 minutes, shared across affected models
 
 
 class TelemetryFeature(OpenStackControlPlaneFeature):
@@ -45,6 +49,17 @@ class TelemetryFeature(OpenStackControlPlaneFeature):
 
     name = "telemetry"
     tf_plan_location = TerraformPlanLocation.SUNBEAM_TERRAFORM_REPO
+
+    def set_application_timeout_on_enable(self, deployment: Deployment) -> int:
+        """Allow the telemetry control plane thirty minutes to converge."""
+        return TELEMETRY_DEPLOY_TIMEOUT
+
+    def enable_feature(
+        self, deployment: Deployment, config: FeatureConfig, show_hints: bool
+    ) -> None:
+        """Report success after the enabled state is persisted."""
+        super().enable_feature(deployment, config, show_hints)
+        click.echo(f"OpenStack {self.display_name} application enabled.")
 
     def default_software_overrides(self) -> SoftwareConfig:
         """Feature software configuration."""
@@ -125,38 +140,76 @@ class TelemetryFeature(OpenStackControlPlaneFeature):
         )
         run_plan(plan1, console, show_hints)
 
-        openstack_tf_output = tfhelper_openstack.output()
-        extra_tfvars = {
-            "ceilometer-offer-url": openstack_tf_output.get("ceilometer-offer-url")
-        }
+        ceilometer_offer = tfhelper_openstack.output().get("ceilometer-offer-url")
         extra_tfvars_cinder_volume = {"enable-telemetry-notifications": True}
-        plan2: list[BaseStep] = []
-        plan2.extend(
+        client = deployment.get_client()
+        storage_nodes = client.cluster.list_nodes_by_role("storage")
+        compute_nodes = client.cluster.list_nodes_by_role("compute")
+        if (storage_nodes or compute_nodes) and not ceilometer_offer:
+            raise click.ClickException(
+                "The enabled telemetry plan did not publish its Ceilometer offer."
+            )
+        model = deployment.openstack_machines_model
+        hypervisor = ReapplyHypervisorTerraformPlanStep(
+            client,
+            tfhelper_hypervisor,
+            jhelper,
+            self.manifest,
+            model,
+            extra_tfvars={"ceilometer-offer-url": ceilometer_offer},
+        )
+        cinder = DeployCinderVolumeApplicationStep(
+            deployment,
+            client,
+            tfhelper_cinder_volume,
+            jhelper,
+            self.manifest,
+            model,
+            extra_tfvars=extra_tfvars_cinder_volume,
+        )
+        results = run_plan(
             [
                 TerraformInitStep(tfhelper_hypervisor),
-                # No need to pass any extra terraform vars for this feature
-                ReapplyHypervisorTerraformPlanStep(
-                    deployment.get_client(),
-                    tfhelper_hypervisor,
-                    jhelper,
-                    self.manifest,
-                    deployment.openstack_machines_model,
-                    extra_tfvars=extra_tfvars,
-                ),
+                hypervisor,
                 TerraformInitStep(tfhelper_cinder_volume),
-                DeployCinderVolumeApplicationStep(
-                    deployment,
-                    deployment.get_client(),
-                    tfhelper_cinder_volume,
-                    jhelper,
-                    self.manifest,
-                    deployment.openstack_machines_model,
-                    extra_tfvars=extra_tfvars_cinder_volume,
-                ),
-            ]
+                cinder,
+            ],
+            console,
+            show_hints,
         )
 
-        run_plan(plan2, console, show_hints)
+        machines: dict[str, ApplicationReadiness] = {}
+        if (
+            get_step_result(results, ReapplyHypervisorTerraformPlanStep).result_type
+            == ResultType.COMPLETED
+        ):
+            machines[HYPERVISOR_APP] = ApplicationReadiness(
+                status=("active",) if storage_nodes else ("active", "waiting"),
+                machines={
+                    str(node["machineid"])
+                    for node in compute_nodes
+                    if node.get("machineid") not in (-1, None)
+                },
+                offer_relations={"ceilometer-service": ceilometer_offer}
+                if ceilometer_offer
+                else {},
+            )
+        if (
+            get_step_result(results, DeployCinderVolumeApplicationStep).result_type
+            == ResultType.COMPLETED
+        ):
+            machines[cinder.application] = ApplicationReadiness(
+                status=[
+                    state
+                    for state in cinder.get_accepted_application_status()
+                    if state != "unknown"
+                ],
+                machines={
+                    str(node["machineid"])
+                    for node in storage_nodes
+                    if node.get("machineid") not in (-1, None)
+                },
+            )
 
         # Deploy specific cinder-volume applications for each storage backend
         client = deployment.get_client()
@@ -168,8 +221,8 @@ class TelemetryFeature(OpenStackControlPlaneFeature):
             plan3: list[BaseStep] = []
             tfhelper_storage = None
 
-            # Track principal applications to avoid duplicates
-            processed_principals = set()
+            # Track actual steps so skipped backends add no readiness targets.
+            backend_steps: dict[str, DeploySpecificCinderVolumeStep] = {}
 
             for backend_metadata in storage_backends.root:
                 # Get the backend instance from the manager
@@ -192,7 +245,7 @@ class TelemetryFeature(OpenStackControlPlaneFeature):
                         # (the deployed principal from the clusterd record,
                         # not the backend type's static one)
                         principal_app = backend_metadata.principal
-                        if principal_app in processed_principals:
+                        if principal_app in backend_steps:
                             LOG.debug(
                                 "Skipping %s: principal application %s "
                                 "already processed",
@@ -201,23 +254,20 @@ class TelemetryFeature(OpenStackControlPlaneFeature):
                             )
                             continue
 
-                        processed_principals.add(principal_app)
-
-                        # Add step to deploy specific cinder-volume for this backend
-                        plan3.append(
-                            DeploySpecificCinderVolumeStep(
-                                deployment,
-                                client,
-                                tfhelper_storage,
-                                jhelper,
-                                self.manifest,
-                                backend_name,
-                                backend_instance,
-                                deployment.openstack_machines_model,
-                                supports_ha=(principal_app == PRINCIPAL_HA_APPLICATION),
-                                extra_tfvars=extra_tfvars_cinder_volume,
-                            )
+                        step = DeploySpecificCinderVolumeStep(
+                            deployment,
+                            client,
+                            tfhelper_storage,
+                            jhelper,
+                            self.manifest,
+                            backend_name,
+                            backend_instance,
+                            model,
+                            supports_ha=(principal_app == PRINCIPAL_HA_APPLICATION),
+                            extra_tfvars=extra_tfvars_cinder_volume,
                         )
+                        backend_steps[principal_app] = step
+                        plan3.append(step)
                 except Exception as e:
                     LOG.warning(
                         "Failed to add specific cinder-volume step for backend %s: %s",
@@ -227,8 +277,25 @@ class TelemetryFeature(OpenStackControlPlaneFeature):
 
             if len(plan3) > 1:  # More than just TerraformInitStep
                 run_plan(plan3, console, show_hints)
+                for app, step in backend_steps.items():
+                    if step.applied_machines is not None:
+                        machines[app] = ApplicationReadiness(
+                            status=step.get_accepted_application_status(),
+                            machines=step.applied_machines,
+                        )
 
-        click.echo(f"OpenStack {self.display_name} application enabled.")
+        readiness = {
+            OPENSTACK_MODEL: application_readiness(
+                self.set_application_names(deployment)
+            )
+        }
+        if machines:
+            readiness[model] = machines
+        run_plan(
+            [WaitForFeatureReadyStep(jhelper, readiness, TELEMETRY_READINESS_TIMEOUT)],
+            console,
+            show_hints,
+        )
 
     def run_disable_plans(self, deployment: Deployment, show_hints: bool) -> None:
         """Run plans to disable the feature."""

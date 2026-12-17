@@ -865,6 +865,7 @@ class TestDeploySpecificCinderVolumeStep:
         # Run the step
         result = deploy_specific_cinder_volume_step.run(step_context)
         assert result.result_type == ResultType.COMPLETED
+        assert deploy_specific_cinder_volume_step.applied_machines == ["1"]
 
         # Verify tfhelper was called with extra_tfvars applied
         assert deploy_specific_cinder_volume_step.tfhelper.update_tfvars_and_apply_tf.called

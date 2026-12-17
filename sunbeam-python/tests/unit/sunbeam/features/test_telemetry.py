@@ -3,8 +3,12 @@
 
 from unittest.mock import Mock, patch
 
+import click
 import pytest
+from click.testing import CliRunner
 
+from sunbeam.core.common import Result, ResultType, run_plan
+from sunbeam.core.manifest import FeatureConfig
 from sunbeam.features.telemetry import feature as telemetry_feature
 
 
@@ -15,6 +19,7 @@ def deployment():
     deploy.juju_controller = "test-controller"
 
     client = deploy.get_client.return_value
+    client.cluster.get_config.return_value = '{"database": "single"}'
     client.cluster.list_nodes_by_role.return_value = [{"name": "node1", "machineid": 1}]
 
     return deploy
@@ -109,9 +114,7 @@ class TestTelemetryFeatureDeduplication:
         feature._manifest = Mock()
         # The INFRA_APPS gate plans against the openstack tfhelper
         deployment.get_tfhelper.side_effect = lambda plan: (
-            Mock(plan_resource_changes=Mock(return_value={}))
-            if plan == "openstack-plan"
-            else Mock()
+            tfhelper_openstack if plan == "openstack-plan" else Mock()
         )
         feature.run_enable_plans(deployment, Mock(), False)
 
@@ -244,15 +247,15 @@ class TestTelemetryFeatureDeduplication:
         feature._manifest = Mock()
         # The INFRA_APPS gate plans against the openstack tfhelper
         deployment.get_tfhelper.side_effect = lambda plan: (
-            Mock(plan_resource_changes=Mock(return_value={}))
-            if plan == "openstack-plan"
-            else Mock()
+            tfhelper_openstack if plan == "openstack-plan" else Mock()
         )
         feature.run_enable_plans(deployment, Mock(), False)
 
-        # Verify run_plan was called for plan1 and plan2, but not plan3
-        # (plan3 is for storage backends which we don't have)
-        assert mock_run_plan.call_count == 3
+        # Validate infrastructure, apply both plans, then check final readiness.
+        assert mock_run_plan.call_count == 4
+        final_plan = mock_run_plan.call_args.args[0]
+        assert len(final_plan) == 1
+        assert isinstance(final_plan[0], telemetry_feature.WaitForFeatureReadyStep)
 
     @patch("sunbeam.features.telemetry.feature.JujuHelper")
     @patch("sunbeam.features.telemetry.feature.StorageBackendManager")
@@ -300,9 +303,7 @@ class TestTelemetryFeatureDeduplication:
         feature._manifest = Mock()
         # The INFRA_APPS gate plans against the openstack tfhelper
         deployment.get_tfhelper.side_effect = lambda plan: (
-            Mock(plan_resource_changes=Mock(return_value={}))
-            if plan == "openstack-plan"
-            else Mock()
+            tfhelper_openstack if plan == "openstack-plan" else Mock()
         )
         feature.run_enable_plans(deployment, Mock(), False)
 
@@ -361,3 +362,186 @@ class TestTelemetryFeatureDeduplication:
         for call in mock_deploy_step_class.call_args_list:
             extra_tfvars = call[1]["extra_tfvars"]
             assert extra_tfvars == {"enable-telemetry-notifications": False}
+
+
+@pytest.mark.parametrize("reenable", [False, True])
+def test_final_gate_failure_reaches_cli_before_success(mocker, deployment, reenable):
+    feature = telemetry_feature.TelemetryFeature()
+    feature._manifest = Mock()
+    mocker.patch.object(feature, "pre_enable")
+    mocker.patch.object(feature, "post_enable")
+    previous_enabled = "true" if reenable else "false"
+    feature_info = {"enabled": previous_enabled}
+    write_feature_info = mocker.patch.object(
+        feature,
+        "update_feature_info",
+        side_effect=lambda client, info: feature_info.update(info),
+    )
+    helper = mocker.patch("sunbeam.features.telemetry.feature.JujuHelper").return_value
+    helper.wait_until_models_ready.side_effect = TimeoutError(
+        "ceilometer: logging integration incomplete"
+    )
+    client = deployment.get_client.return_value
+    client.cluster.get_storage_backends.return_value.root = []
+    deployment.get_tfhelper.return_value.output.return_value = {
+        "ceilometer-offer-url": "owner/openstack.ceilometer"
+    }
+
+    def run_final_only(plan, console, show_hints):
+        final = [
+            step
+            for step in plan
+            if isinstance(step, telemetry_feature.WaitForFeatureReadyStep)
+        ]
+        if final:
+            return run_plan(final, console, show_hints)
+        return {type(step).__name__: Result(ResultType.SKIPPED) for step in plan}
+
+    mocker.patch(
+        "sunbeam.features.telemetry.feature.run_plan", side_effect=run_final_only
+    )
+
+    @click.command()
+    def enable():
+        feature.enable_feature(deployment, FeatureConfig(), False)
+
+    result = CliRunner().invoke(enable)
+    assert result.exit_code == 1
+    assert "logging integration incomplete" in result.output
+    assert "application enabled" not in result.output
+    write_feature_info.assert_not_called()
+    assert feature_info["enabled"] == previous_enabled
+    feature.post_enable.assert_not_called()
+    helper.wait_until_models_ready.assert_called_once()
+
+
+def test_noop_enablement_still_runs_final_gate(mocker, deployment):
+    feature = telemetry_feature.TelemetryFeature()
+    feature._manifest = Mock()
+    helper = mocker.patch("sunbeam.features.telemetry.feature.JujuHelper").return_value
+    client = deployment.get_client.return_value
+    client.cluster.get_storage_backends.return_value.root = []
+    deployment.get_tfhelper.return_value.output.return_value = {
+        "ceilometer-offer-url": "owner/openstack.ceilometer"
+    }
+
+    def run_final_only(plan, console, show_hints):
+        final = [
+            step
+            for step in plan
+            if isinstance(step, telemetry_feature.WaitForFeatureReadyStep)
+        ]
+        if final:
+            return run_plan(final, console, show_hints)
+        return {type(step).__name__: Result(ResultType.SKIPPED) for step in plan}
+
+    mocker.patch(
+        "sunbeam.features.telemetry.feature.run_plan", side_effect=run_final_only
+    )
+    feature.run_enable_plans(deployment, FeatureConfig(), False)
+    helper.wait_until_models_ready.assert_called_once()
+    assert helper.wait_until_models_ready.call_args.args[1] == 1800
+
+
+def test_telemetry_enablement_has_its_own_timeout(deployment):
+    feature = telemetry_feature.TelemetryFeature()
+    assert feature.set_application_timeout_on_enable(deployment) == 1800
+    assert feature.set_application_timeout_on_disable(deployment) == 900
+
+
+@pytest.mark.parametrize("with_storage", [True, False])
+def test_final_scope_uses_outcomes_and_offer_from_enable_plan(
+    mocker,
+    deployment,
+    mock_storage_backends,
+    mock_backend_instances,
+    with_storage,
+):
+    feature = telemetry_feature.TelemetryFeature()
+    feature._manifest = Mock()
+    deployment.openstack_machines_model = "machines"
+    client = deployment.get_client.return_value
+    client.cluster.get_config.return_value = '{"database": "single"}'
+    nodes = [{"name": f"node{number}", "machineid": number} for number in range(3)]
+    nodes.extend(
+        [
+            {"name": "pending", "machineid": None},
+            {"name": "unassigned", "machineid": -1},
+        ]
+    )
+    client.cluster.list_nodes_by_role.side_effect = lambda role: (
+        [] if role == "storage" and not with_storage else nodes
+    )
+    client.cluster.get_storage_backends.return_value.root = (
+        mock_storage_backends if with_storage else []
+    )
+    offer = "owner/openstack.ceilometer"
+    tfhelper = deployment.get_tfhelper.return_value
+    tfhelper.output.return_value = {"ceilometer-offer-url": offer}
+    manager = mocker.patch("sunbeam.features.telemetry.feature.StorageBackendManager")
+    manager.return_value.backends.return_value = mock_backend_instances
+    mocker.patch("sunbeam.features.telemetry.feature.JujuHelper")
+    readiness = {}
+
+    def record_steps(plan, console, show_hints):
+        results = {}
+        for step in plan:
+            if isinstance(step, telemetry_feature.WaitForFeatureReadyStep):
+                readiness.update(step.requirements)
+            if isinstance(step, telemetry_feature.DeploySpecificCinderVolumeStep):
+                if not step.supports_ha:
+                    step.applied_machines = ["2"]
+            results[type(step).__name__] = Result(ResultType.COMPLETED)
+        return results
+
+    mocker.patch(
+        "sunbeam.features.telemetry.feature.run_plan", side_effect=record_steps
+    )
+    mocker.patch.object(
+        telemetry_feature.DeployCinderVolumeApplicationStep,
+        "get_accepted_application_status",
+        return_value=["active", "unknown", "blocked"],
+    )
+
+    feature.run_enable_plans(deployment, FeatureConfig(), False)
+
+    assert set(readiness["openstack"]) == set(feature.set_application_names(deployment))
+    machines = readiness["machines"]
+    assert machines["cinder-volume"].machines == (
+        {"0", "1", "2"} if with_storage else set()
+    )
+    assert machines["cinder-volume"].status == ["active", "blocked"]
+    if with_storage:
+        assert machines["cinder-volume-noha"].machines == ["2"]
+        assert machines["cinder-volume-noha"].status == ["active", "blocked"]
+    else:
+        assert "cinder-volume-noha" not in machines
+    hypervisor = machines["openstack-hypervisor"]
+    assert hypervisor.status == (("active",) if with_storage else ("active", "waiting"))
+    assert hypervisor.agent_status == ("idle",)
+    assert hypervisor.machines == {"0", "1", "2"}
+    assert hypervisor.offer_relations == {"ceilometer-service": offer}
+    tfhelper.pull_state.assert_not_called()
+
+
+@pytest.mark.parametrize("role", ["storage", "compute"])
+def test_ceilo_offer_required_when_telemetry_has_nodes(mocker, deployment, role):
+    feature = telemetry_feature.TelemetryFeature()
+    feature._manifest = Mock()
+    runner = mocker.patch("sunbeam.features.telemetry.feature.run_plan")
+    mocker.patch("sunbeam.features.telemetry.feature.JujuHelper")
+    deployment.get_tfhelper.return_value.output.return_value = {}
+    deployment.get_client.return_value.cluster.list_nodes_by_role.side_effect = (
+        lambda requested: [{"machineid": 0}] if requested == role else []
+    )
+
+    with pytest.raises(
+        click.ClickException, match="did not publish its Ceilometer offer"
+    ):
+        feature.run_enable_plans(deployment, FeatureConfig(), False)
+
+    assert not any(
+        isinstance(step, telemetry_feature.ReapplyHypervisorTerraformPlanStep)
+        for call in runner.call_args_list
+        for step in call.args[0]
+    )

@@ -868,6 +868,7 @@ class DeploySpecificCinderVolumeStep(BaseStep):
         )
         self._offers: dict[str, str | None] | None = None
         self.extra_tfvars: dict = extra_tfvars or {}
+        self.applied_machines: list[str] | None = None
 
     def is_skip(self, context: StepContext) -> Result:
         """Determine if the step should be skipped.
@@ -1067,6 +1068,7 @@ class DeploySpecificCinderVolumeStep(BaseStep):
             )
             return Result(ResultType.FAILED, str(e))
 
+        self.applied_machines = [str(machine) for machine in machine_ids]
         return Result(ResultType.COMPLETED)
 
     def get_accepted_application_status(self) -> list[str]:
