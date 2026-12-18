@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 - Canonical Ltd
 # SPDX-License-Identifier: Apache-2.0
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import click
 import pytest
@@ -18,7 +18,7 @@ from sunbeam.core.juju import (
 )
 from sunbeam.core.manifest import Manifest
 from sunbeam.core.progress import NoOpReporter
-from sunbeam.core.terraform import TerraformException
+from sunbeam.core.terraform import TerraformException, TerraformInitStep
 from sunbeam.features.interface.v1.base import FeatureRequirement
 from sunbeam.features.loadbalancer.feature import (
     _AMPHORA_ENABLED_KEY,
@@ -1051,6 +1051,95 @@ class TestAmphoraCommandsSecretsPrerequisite:
 # ---------------------------------------------------------------------------
 # run_configure_plans — early-exit when amphora was never enabled
 # ---------------------------------------------------------------------------
+
+
+class TestLoadbalancerUpgradeHook:
+    @pytest.mark.parametrize(
+        "answers, upgrade_release, reapply",
+        [
+            (FULL_RESOURCE_VARIABLES, False, True),
+            ({_NETWORK_KEY: "net-uuid", _SUBNET_KEY: "subnet-uuid"}, False, True),
+            ({**FULL_RESOURCE_VARIABLES, _AMPHORA_ENABLED_KEY: False}, False, False),
+            ({}, False, False),
+            ({_AMPHORA_ENABLED_KEY: True, _NETWORK_KEY: "net-uuid"}, False, False),
+            (FULL_RESOURCE_VARIABLES, True, False),
+        ],
+    )
+    def test_only_reapplies_configured_amphora_cni(
+        self, answers, upgrade_release, reapply
+    ):
+        feature = LoadbalancerFeature()
+        feature._manifest = Mock()
+        deployment = Mock()
+
+        with (
+            patch(
+                "sunbeam.features.loadbalancer.feature.questions.load_answers",
+                return_value=answers,
+            ),
+            patch("sunbeam.features.loadbalancer.feature.JujuHelper"),
+            patch(
+                "sunbeam.features.loadbalancer.feature.read_config",
+                side_effect=ConfigItemNotFoundException("setup"),
+            ),
+            patch("sunbeam.features.loadbalancer.feature.run_plan") as run_plan,
+        ):
+            feature.upgrade_hook(deployment, upgrade_release=upgrade_release)
+
+        if reapply:
+            deployment.get_tfhelper.assert_called_once_with(feature.cni_tfplan)
+            run_plan.assert_called_once()
+            plan = run_plan.call_args.args[0]
+            assert [type(step) for step in plan] == [
+                TerraformInitStep,
+                DeployAmphoraInfraStep,
+            ]
+            assert all(
+                step.tfhelper is deployment.get_tfhelper.return_value for step in plan
+            )
+        else:
+            deployment.get_tfhelper.assert_not_called()
+            run_plan.assert_not_called()
+
+    def test_refresh_reapplies_setup_before_reconciling_cni_and_octavia(self):
+        feature = LoadbalancerFeature()
+        feature._manifest = Mock()
+        deployment = Mock()
+        answers = {_NETWORK_KEY: "old-network", _SUBNET_KEY: "old-subnet"}
+        with (
+            patch(
+                "sunbeam.features.loadbalancer.feature.questions.load_answers",
+                return_value=answers,
+            ),
+            patch(
+                "sunbeam.features.loadbalancer.feature.read_config",
+                return_value={"managed": True},
+            ),
+            patch(
+                "sunbeam.features.loadbalancer.feature.retrieve_admin_credentials",
+                return_value={},
+            ),
+            patch("sunbeam.features.loadbalancer.feature.JujuHelper"),
+            patch("sunbeam.features.loadbalancer.feature.run_plan") as run_plan,
+        ):
+            feature.upgrade_hook(deployment)
+
+        setup, reconcile = (call.args[0] for call in run_plan.call_args_list)
+        assert deployment.get_tfhelper.call_args_list == [
+            call(feature.setup_tfplan),
+            call(feature.cni_tfplan),
+            call("openstack-plan"),
+        ]
+        assert [type(step) for step in setup] == [
+            TerraformInitStep,
+            CreateAmphoraResourcesStep,
+        ]
+        assert [type(step) for step in reconcile] == [
+            TerraformInitStep,
+            DeployAmphoraInfraStep,
+            TerraformInitStep,
+            UpdateOctaviaAmphoraConfigStep,
+        ]
 
 
 class TestRunConfigurePlansEarlyExit:

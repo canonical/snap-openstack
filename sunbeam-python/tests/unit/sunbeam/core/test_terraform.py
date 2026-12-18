@@ -3,6 +3,7 @@
 
 import functools
 import json
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
@@ -1031,6 +1032,37 @@ class TestPlanResourceChanges:
         with pytest.raises(TerraformStateLockedException):
             tfhelper.plan_resource_changes()
 
+    def test_plan_reinitializes_on_missing_providers(self, tfhelper, run, mocker):
+        """A stale provider cache after snap refresh is healed by re-init."""
+        init = mocker.patch.object(tfhelper, "init")
+        run.side_effect = [
+            Mock(
+                returncode=1,
+                stdout="",
+                stderr="\nError: Required plugins are not installed\n",
+            ),
+            Mock(returncode=0, stdout="", stderr=""),
+        ]
+
+        assert tfhelper.plan_resource_changes() == {}
+
+        init.assert_called_once_with()
+        assert run.call_count == 2
+
+    def test_plan_unrelated_error_does_not_reinitialize(self, tfhelper, run, mocker):
+        """Errors outside the init set surface without a re-init attempt."""
+        init = mocker.patch.object(tfhelper, "init")
+        run.return_value = Mock(
+            returncode=1,
+            stdout="",
+            stderr="Error: Unsupported argument",
+        )
+
+        with pytest.raises(TerraformException):
+            tfhelper.plan_resource_changes()
+
+        init.assert_not_called()
+
 
 class TestApplyTfvars:
     """Unit tests for TerraformHelper._apply_tfvars charm-config merging behaviour."""
@@ -1327,6 +1359,141 @@ class TestRunTerraformCommand:
             plan="test-plan",
             tfvar_map={},
         )
+
+    @pytest.mark.parametrize(
+        "events, returncodes, expected_init",
+        [
+            (
+                [
+                    {
+                        "type": "diagnostic",
+                        "diagnostic": {
+                            "severity": "error",
+                            "summary": "Required plugins are not installed",
+                        },
+                    }
+                ],
+                [1, 0],
+                True,
+            ),
+            (
+                [
+                    {
+                        "type": "diagnostic",
+                        "diagnostic": {
+                            "severity": "error",
+                            "summary": "Required plugins are not installed",
+                        },
+                    }
+                ],
+                [1, 1],
+                True,
+            ),
+            (
+                [
+                    {"type": "apply_start"},
+                    {
+                        "type": "diagnostic",
+                        "diagnostic": {
+                            "severity": "error",
+                            "summary": "Required plugins are not installed",
+                        },
+                    },
+                ],
+                [1],
+                False,
+            ),
+            pytest.param(
+                [
+                    {
+                        "type": "diagnostic",
+                        "diagnostic": {
+                            "severity": "error",
+                            "summary": "Unsupported argument",
+                        },
+                    }
+                ],
+                [1],
+                False,
+                id="unrelated-error",
+            ),
+            pytest.param(
+                [
+                    {
+                        "type": "diagnostic",
+                        "diagnostic": {
+                            "severity": "error",
+                            "summary": "Required plugins are not installed",
+                        },
+                    },
+                    {
+                        "type": "diagnostic",
+                        "diagnostic": {
+                            "severity": "error",
+                            "summary": "Unsupported argument",
+                        },
+                    },
+                ],
+                [1],
+                False,
+                id="mixed-errors",
+            ),
+        ],
+    )
+    def test_reinitializes_only_once_before_apply_starts(
+        self,
+        mocker,
+        snap,
+        tmp_path,
+        events,
+        returncodes,
+        expected_init,
+    ):
+        helper = self._make_helper(mocker, snap, tmp_path)
+        init = mocker.patch.object(helper, "init")
+        processes = []
+        for returncode in returncodes:
+            process = MagicMock(returncode=returncode)
+            process.stdout = iter(map(json.dumps, events if returncode else []))
+            process.stderr.read.return_value = ""
+            processes.append(process)
+        popen = mocker.patch("subprocess.Popen", side_effect=processes)
+
+        if returncodes[-1]:
+            error_summary = next(
+                event["diagnostic"]["summary"]
+                for event in events
+                if event["type"] == "diagnostic"
+            )
+            with pytest.raises(TerraformException, match=error_summary):
+                helper.apply()
+        else:
+            helper.apply()
+
+        assert popen.call_count == len(returncodes)
+        assert init.call_count == int(expected_init)
+
+    def test_plan_reinitializes_before_retrying(self, mocker, snap, tmp_path):
+        helper = self._make_helper(mocker, snap, tmp_path)
+        init = mocker.patch.object(helper, "init")
+        run = mocker.patch(
+            "subprocess.run",
+            side_effect=[
+                subprocess.CompletedProcess(
+                    [], 1, "", "\nError: Inconsistent dependency lock file\n"
+                ),
+                subprocess.CompletedProcess([], 2, "", ""),
+                subprocess.CompletedProcess([], 0, '{"resource_changes": []}', ""),
+            ],
+        )
+
+        assert helper.plan_json() == {"resource_changes": []}
+        init.assert_called_once_with()
+        assert [call.args[0][1] for call in run.call_args_list] == [
+            "plan",
+            "plan",
+            "show",
+        ]
 
     def test_successful_command_reports_events(self, mocker, snap, tmp_path):
         helper = self._make_helper(mocker, snap, tmp_path)

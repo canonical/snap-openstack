@@ -980,17 +980,33 @@ class IntegrateRemoteCosOffersStep(BaseStep, JujuStepHelper):
         self.feature = feature
         self.jhelper = jhelper
         self.model = OPENSTACK_MODEL
-        self.relations = [
-            (
-                "grafana-dashboards-provider",
-                self.feature.grafana_offer_url,
-            ),
-            (
-                "send-remote-write",
-                self.feature.prometheus_offer_url,
-            ),
-            ("send-loki-logs", self.feature.loki_offer_url),
-        ]
+
+    def _get_offer_urls(self) -> dict[str, str]:
+        if urls := self.feature.remote_offer_urls:
+            return urls
+        try:
+            config = read_config(
+                self.deployment.get_client(), OBSERVABILITY_FEATURE_KEY
+            )
+        except ConfigItemNotFoundException:
+            return {}
+        return config.get("offer_urls", {})
+
+    def _get_consumed_offers(self, model: str, apps: list[str]) -> dict[str, str]:
+        """Recover the offer aliases already in use by collectors in this model."""
+        status = self.jhelper.get_model_status(model)
+        offers: dict[str, str] = {}
+        for endpoint in self.feature.remote_offer_endpoints:
+            aliases = {
+                relation.related_app
+                for app in apps
+                if app in status.apps
+                for relation in status.apps[app].relations.get(endpoint, [])
+                if relation.related_app in status.app_endpoints
+            }
+            if len(aliases) == 1:
+                offers[endpoint] = aliases.pop()
+        return offers
 
     def run(self, context: StepContext) -> Result:
         """Execute integrations using external offers."""
@@ -1004,15 +1020,29 @@ class IntegrateRemoteCosOffersStep(BaseStep, JujuStepHelper):
                 (self.deployment.infra_model, OBSERVABILITY_AGENT_APP)  # type: ignore [attr-defined]
             )
 
+        offer_urls = self._get_offer_urls()
+        offers_by_model = {}
+        for model in dict.fromkeys(model for model, _ in targets):
+            if offer_urls:
+                offers_by_model[model] = offer_urls
+                continue
+            apps = [app for target_model, app in targets if target_model == model]
+            offers = self._get_consumed_offers(model, apps)
+            missing = self.feature.remote_offer_endpoints.keys() - offers.keys()
+            if missing:
+                return Result(
+                    ResultType.FAILED,
+                    f"Cannot determine external observability offers in {model} for "
+                    f"{', '.join(sorted(missing))}. Run "
+                    "'sunbeam enable observability external' with the original "
+                    "controller and offer URLs, then retry the refresh.",
+                )
+            offers_by_model[model] = offers
+
         for model, app in targets:
             model_with_owner = self.get_model_name_with_owner(model)
-            for relation_pair in self.relations:
-                if relation_pair[0] and relation_pair[1]:
-                    self.integrate(
-                        model_with_owner,
-                        f"{app}:{relation_pair[0]}",
-                        relation_pair[1],
-                    )
+            for endpoint, offer in offers_by_model[model].items():
+                self.integrate(model_with_owner, f"{app}:{endpoint}", offer)
 
         for model, app in targets:
             LOG.debug("Application monitored for readiness: %s", app)
@@ -1129,6 +1159,11 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
     # name = "observability"
     group = ObservabilityFeatureGroup
     tf_plan_location = TerraformPlanLocation.SUNBEAM_TERRAFORM_REPO
+    remote_offer_endpoints = {
+        "grafana-dashboards-provider": "grafana_offer_url",
+        "send-remote-write": "prometheus_offer_url",
+        "send-loki-logs": "loki_offer_url",
+    }
 
     def __init__(self) -> None:
         super().__init__()
@@ -1145,6 +1180,15 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
         self.prometheus_offer_url = ""
         self.grafana_offer_url = ""
         self.loki_offer_url = ""
+
+    @property
+    def remote_offer_urls(self) -> dict[str, str]:
+        """Return external offer URLs supplied by the user."""
+        return {
+            endpoint: url
+            for endpoint, attribute in self.remote_offer_endpoints.items()
+            if (url := getattr(self, attribute))
+        }
 
     @property
     def manifest(self) -> Manifest:
@@ -1357,9 +1401,11 @@ class ObservabilityFeature(OpenStackControlPlaneFeature):
     ) -> None:
         """Handler to perform tasks after the feature is enabled."""
         super().post_enable(deployment, config, show_hints)
-        provider = {
+        provider: dict[str, str | dict[str, str]] = {
             "provider": self.get_provider_type().name,
         }
+        if urls := self.remote_offer_urls:
+            provider["offer_urls"] = urls
         update_config(deployment.get_client(), OBSERVABILITY_FEATURE_KEY, provider)
 
         # Grant all existing Juju users access to the observability model

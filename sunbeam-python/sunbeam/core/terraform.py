@@ -41,6 +41,11 @@ _TF_UI_EVENT_TYPES = {
     "apply_errored",
     "change_summary",
 }
+_TF_INIT_DIAGNOSTICS = {
+    "Inconsistent dependency lock file",
+    "Required plugins are not installed",
+    "Module not installed",
+}
 
 
 class DiagnosticSeverity(StrEnum):
@@ -88,6 +93,10 @@ class TerraformStateLockedException(Exception):
     def __init__(self, message):
         super().__init__(message)
         self.message = message
+
+
+class _TerraformInitRequired(TerraformException):
+    """Terraform rejected the command before applying changes."""
 
 
 class TerraformHelper:
@@ -214,7 +223,7 @@ class TerraformHelper:
         self.write_terraformrc()
 
         try:
-            cmd = [self.terraform, "init", "-upgrade", "-no-color"]
+            cmd = [self.terraform, "init", "-upgrade", "-no-color", "-input=false"]
             if backend_updated:
                 LOG.debug("Backend updated, running Terraform init -reconfigure")
                 cmd.append("-reconfigure")
@@ -502,6 +511,16 @@ class TerraformHelper:
             cwd=self.path,
             env=os_env,
         )
+        if process.returncode == 1 and self._needs_init(process.stderr):
+            LOG.info("Reinitializing Terraform plan %s", self.plan)
+            self.init()
+            process = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                cwd=self.path,
+                env=os_env,
+            )
         # -detailed-exitcode: 0 = no changes, 1 = error, 2 = changes
         if process.returncode == 1:
             LOG.error("Terraform plan failed: %s", process.stderr)
@@ -646,13 +665,11 @@ class TerraformHelper:
         if extra_args:
             cmd.extend(extra_args)
         LOG.debug("Running command %s", " ".join(cmd))
-        process = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            env=os_env,
-            cwd=self.path,
-        )
+        process = self._run_plan_command(cmd, os_env)
+        if process.returncode == 1 and self._needs_init(process.stderr):
+            LOG.info("Reinitializing Terraform plan %s", self.plan)
+            self.init()
+            process = self._run_plan_command(cmd, os_env)
         # Exit codes: 0 = no changes, 2 = changes present; anything else is an error
         if process.returncode not in (0, 2):
             LOG.error("Terraform plan failed: %s", process.stderr)
@@ -675,6 +692,13 @@ class TerraformHelper:
             raise TerraformException(str(e))
         finally:
             plan_path.unlink(missing_ok=True)
+
+    def _run_plan_command(
+        self, cmd: list[str], env: dict
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, env=env, cwd=self.path
+        )
 
     def update_tfvars_and_apply_tf(
         self,
@@ -965,6 +989,33 @@ class TerraformHelper:
         reporter: ProgressReporter | None = None,
         timeout: int = TERRAFORM_APPLY_TIMEOUT,
     ) -> None:
+        """Initialize and retry once if Terraform reports missing dependencies."""
+        try:
+            self._stream_terraform_command(cmd, env, reporter, timeout)
+        except _TerraformInitRequired:
+            LOG.info("Reinitializing Terraform plan %s", self.plan)
+            self.init()
+            self._stream_terraform_command(cmd, env, reporter, timeout)
+
+    @staticmethod
+    def _needs_init(stderr: str, diagnostics: list[str] | None = None) -> bool:
+        summaries = {
+            line.removeprefix("Error: ").strip()
+            for line in stderr.splitlines()
+            if line.startswith("Error: ")
+        }
+        summaries.update(
+            diagnostic.partition(":")[0] for diagnostic in (diagnostics or [])
+        )
+        return bool(summaries) and summaries <= _TF_INIT_DIAGNOSTICS
+
+    def _stream_terraform_command(
+        self,
+        cmd: list[str],
+        env: dict,
+        reporter: ProgressReporter | None = None,
+        timeout: int = TERRAFORM_APPLY_TIMEOUT,
+    ) -> None:
         """Run a terraform command with JSON streaming.
 
         Reads stdout line-by-line, parses JSON events, and reports them.
@@ -992,6 +1043,7 @@ class TerraformHelper:
 
         state_lock_flag = [False]
         diagnostics: list[str] = []
+        apply_started = False
         if process.stdout is None:
             raise TerraformException("stdout pipe not available")
 
@@ -1003,34 +1055,47 @@ class TerraformHelper:
                 if not line:
                     continue
                 event = self._parse_terraform_event(line, state_lock_flag, diagnostics)
+                apply_started |= event is not None
                 if event is not None and reporter is not None:
                     reporter.report(event)
 
         process.wait(timeout=timeout)
         stderr_thread.join(timeout=10)
         stderr_output = "".join(stderr_lines)
-        diagnostic_output = "\n".join(diagnostics)
 
         LOG.debug("Command finished. returncode=%s", process.returncode)
         if stderr_output:
             LOG.debug("stderr: %s", stderr_output)
 
         if process.returncode != 0:
-            if diagnostic_output or stderr_output:
-                LOG.error(
-                    "Terraform diagnostics: %s", diagnostic_output or stderr_output
-                )
-            if state_lock_flag[0] or "remote state already locked" in stderr_output:
-                message = f"terraform command failed (state locked): {' '.join(cmd)}"
-                if diagnostic_output:
-                    message = f"{message}\n{diagnostic_output}"
-                raise TerraformStateLockedException(message)
-            message = f"terraform command failed: {' '.join(cmd)}"
+            self._raise_command_error(
+                cmd, diagnostics, stderr_output, state_lock_flag[0], apply_started
+            )
+
+    def _raise_command_error(
+        self,
+        cmd: list[str],
+        diagnostics: list[str],
+        stderr: str,
+        state_locked: bool,
+        apply_started: bool,
+    ) -> None:
+        diagnostic_output = "\n".join(diagnostics)
+        if state_locked or "remote state already locked" in stderr:
+            message = f"terraform command failed (state locked): {' '.join(cmd)}"
             if diagnostic_output:
                 message = f"{message}\n{diagnostic_output}"
-            elif stderr_output:
-                message = f"{message}\nstderr: {stderr_output}"
-            raise TerraformException(message)
+            raise TerraformStateLockedException(message)
+        message = f"terraform command failed: {' '.join(cmd)}"
+        if diagnostic_output:
+            message = f"{message}\n{diagnostic_output}"
+        elif stderr:
+            message = f"{message}\nstderr: {stderr}"
+        if not apply_started and self._needs_init(stderr, diagnostics):
+            raise _TerraformInitRequired(message)
+        if diagnostic_output or stderr:
+            LOG.error("Terraform diagnostics: %s", diagnostic_output or stderr)
+        raise TerraformException(message)
 
 
 class TerraformInitStep(BaseStep):

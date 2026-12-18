@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 - Canonical Ltd
 # SPDX-License-Identifier: Apache-2.0
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
 from sunbeam.core.deployment import Networks
 from sunbeam.core.openstack import OPENSTACK_MODEL
+from sunbeam.core.terraform import TerraformInitStep
 from sunbeam.features.instance_recovery import consul
 from sunbeam.features.instance_recovery.feature import InstanceRecoveryFeature
 from sunbeam.provider.maas.steps import MaasCreateLoadBalancerIPPoolsStep
@@ -37,6 +38,34 @@ def deployment():
 
     deploy.get_tfhelper.side_effect = _get_tfhelper
     return deploy
+
+
+@pytest.mark.parametrize("upgrade_release", [False, True])
+@patch("sunbeam.features.instance_recovery.feature.JujuHelper")
+@patch("sunbeam.features.instance_recovery.feature.run_plan")
+def test_refresh_reapplies_consul_client(
+    mock_run_plan, _jhelper, deployment, upgrade_release
+):
+    feature = InstanceRecoveryFeature()
+    feature._manifest = Mock()
+
+    feature.upgrade_hook(deployment, upgrade_release=upgrade_release)
+
+    if upgrade_release:
+        mock_run_plan.assert_not_called()
+        deployment.get_tfhelper.assert_not_called()
+        return
+    assert deployment.get_tfhelper.call_args_list == [
+        call("consul-client-plan"),
+        call("openstack-plan"),
+    ]
+    steps = mock_run_plan.call_args.args[0]
+    assert [type(step) for step in steps] == [
+        TerraformInitStep,
+        consul.DeployConsulClientStep,
+    ]
+    assert steps[0].tfhelper is deployment.get_tfhelper("consul-client-plan")
+    assert steps[1].openstack_tfhelper is deployment.get_tfhelper("openstack-plan")
 
 
 @patch("sunbeam.features.instance_recovery.feature.MaasClient")
