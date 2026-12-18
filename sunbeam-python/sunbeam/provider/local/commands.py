@@ -21,6 +21,7 @@ from sunbeam.clusterd.service import (
 from sunbeam.commands import backup_restore as backup_restore_cmds
 from sunbeam.commands import refresh as refresh_cmds
 from sunbeam.commands import resize as resize_cmds
+from sunbeam.commands.bgp import configure_bgp, record_bgp_configuration
 from sunbeam.commands.configure import (
     DemoSetup,
     TerraformDemoInitStep,
@@ -87,6 +88,8 @@ from sunbeam.feature_gates import (
 from sunbeam.features.dynamic_routing.feature import DynamicRoutingFeature
 from sunbeam.provider.base import ProviderBase
 from sunbeam.provider.common.multiregion import connect_to_region_controller
+from sunbeam.provider.local.bgp import INTENT_KEY as LOCAL_BGP_INTENT_KEY
+from sunbeam.provider.local.bgp import resolve_hosts
 from sunbeam.provider.local.deployment import LOCAL_TYPE, LocalDeployment
 from sunbeam.provider.local.steps import (
     LocalClusterStatusStep,
@@ -95,8 +98,10 @@ from sunbeam.provider.local.steps import (
     LocalEndpointsConfigurationStep,
     LocalSetOpenStackNetworkAgentsStep,
     LocalUserQuestions,
+    PrepareLocalBGPIntentStep,
 )
 from sunbeam.steps import cluster_status
+from sunbeam.steps.bgp import ConfigureBGPIntentStep, MarkBGPProviderStep
 from sunbeam.steps.bootstrap_state import SetBootstrapped
 from sunbeam.steps.cinder_volume import (
     CheckCinderVolumeDistributionStep,
@@ -240,6 +245,7 @@ class LocalProvider(ProviderBase):
         """
         init.add_command(cluster)
         configure.add_command(configure_cmd)
+        configure.add_command(configure_bgp)
         configure.add_command(configure_sriov)
         configure.add_command(configure_dpdk)
         cluster.add_command(bootstrap)
@@ -479,6 +485,19 @@ def get_juju_user_plans(
     ]
 
 
+def _validate_bgp_host(manifest: Manifest, name: str, network_role: bool) -> None:
+    if not (bgp := manifest.core.config.active_bgp):
+        return
+    try:
+        settings = resolve_hosts(bgp)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if network_role and name not in settings:
+        raise click.ClickException(f"{name}: missing manual BGP host settings")
+    if not network_role and name in settings:
+        raise click.ClickException(f"{name}: manual BGP requires the network role")
+
+
 def get_juju_bootstrap_plans(
     deployment: Deployment,
     bootstrap_args: list,
@@ -691,6 +710,7 @@ def bootstrap(  # noqa: C901
         )
 
     fqdn = utils.get_fqdn()
+    _validate_bgp_host(manifest, fqdn, Role.NETWORK in roles)
 
     roles_str = ",".join(role.name for role in roles)
     pretty_roles = ", ".join(role.name.lower() for role in roles)
@@ -762,6 +782,7 @@ def bootstrap(  # noqa: C901
     plan.append(ClusterInitStep(client, roles_to_str_list(roles), 0, management_cidr))
     plan.append(SyncFeatureGatesToCluster(client))
     plan.append(SaveManagementCidrStep(client, management_cidr))
+    plan.append(PrepareLocalBGPIntentStep(client, manifest))
     plan.append(AddManifestStep(deployment, manifest_path))
     plan.append(
         PromptForProxyStep(
@@ -1013,8 +1034,37 @@ def bootstrap(  # noqa: C901
             )
         )
 
+    network_settings = None
+    if manifest.core.config.active_bgp and Role.NETWORK in roles:
+        network_settings = LocalSetOpenStackNetworkAgentsStep(
+            client,
+            fqdn,
+            jhelper,
+            deployment.openstack_machines_model,
+            manifest=manifest,
+        )
+        plan2.extend(
+            [
+                network_settings,
+                MarkBGPProviderStep(
+                    deployment,
+                    client,
+                    jhelper,
+                    [fqdn],
+                    next(iter(manifest.core.config.external_networks or {})),
+                    network_settings,
+                ),
+            ]
+        )
+
     plan2.append(SetBootstrapped(client))
-    run_plan(plan2, console, show_hints)
+    results = run_plan(plan2, console, show_hints)
+    if network_settings is not None and (
+        result := results.get(MarkBGPProviderStep.__name__)
+    ):
+        record_bgp_configuration(client, LOCAL_BGP_INTENT_KEY, network_settings, result)
+    if message := get_step_message(results, MarkBGPProviderStep):
+        console.print(message)
 
     click.echo(f"Node has been bootstrapped with roles: {pretty_roles}")
 
@@ -1530,6 +1580,7 @@ def join(  # noqa: C901
     deployment.reload_credentials()
     # Get manifest object once the cluster is joined
     manifest = deployment.get_manifest()
+    _validate_bgp_host(manifest, name, Role.NETWORK in roles)
     # This command must not upgrade INFRA_APPS: refuse to join with a
     # manifest that would drift them before anything is deployed.
     run_plan(
@@ -1623,6 +1674,7 @@ def join(  # noqa: C901
     plan4.append(TerraformInitStep(openstack_tfhelper))
     plan4.append(TerraformInitStep(hypervisor_tfhelper))
     plan4.append(TerraformInitStep(cinder_volume_tfhelper))
+    network_settings = None
     if microovn_necessary:
         microovn_tfhelper = deployment.get_tfhelper("microovn-plan")
         role_distributor_tfhelper = deployment.get_tfhelper("role-distributor-plan")
@@ -1670,16 +1722,26 @@ def join(  # noqa: C901
                 deployment.get_ovn_manager(),
             )
         )
-        plan4.append(
-            LocalSetOpenStackNetworkAgentsStep(
-                client,
-                name,
-                jhelper,
-                deployment.openstack_machines_model,
-                join_mode=True,
-                manifest=manifest,
-            ),
+        network_settings = LocalSetOpenStackNetworkAgentsStep(
+            client,
+            name,
+            jhelper,
+            deployment.openstack_machines_model,
+            join_mode=True,
+            manifest=manifest,
         )
+        plan4.append(network_settings)
+        if manifest.core.config.active_bgp and Role.NETWORK in roles:
+            plan4.append(
+                MarkBGPProviderStep(
+                    deployment,
+                    client,
+                    jhelper,
+                    [name],
+                    next(iter(manifest.core.config.external_networks or {})),
+                    network_settings,
+                )
+            )
 
     if is_storage_node:
         # Check if this is the first storage node joining
@@ -1836,7 +1898,15 @@ def join(  # noqa: C901
                 )
             )
 
-    run_plan(plan4, console, show_hints)
+    results = run_plan(plan4, console, show_hints)
+    if network_settings is not None and (
+        result := results.get(MarkBGPProviderStep.__name__)
+    ):
+        record_bgp_configuration(
+            client, LOCAL_BGP_INTENT_KEY, network_settings, result, merge=True
+        )
+    if message := get_step_message(results, MarkBGPProviderStep):
+        console.print(message)
 
     click.echo(f"Node joined cluster with roles: {pretty_roles}")
 
@@ -2076,6 +2146,7 @@ def configure_cmd(
     accept_defaults: bool = False,
     show_hints: bool = False,
 ) -> None:
+    """Configure the cloud for sample usage and reconcile BGP when enabled."""
     deployment: LocalDeployment = ctx.obj
     client = deployment.get_client()
     preflight_checks: list[Check] = []
@@ -2090,6 +2161,17 @@ def configure_cmd(
     LOG.debug("Manifest used for deployment - features: %s", manifest.features)
 
     name = utils.get_fqdn(deployment.get_management_cidr())
+    login_steps = [JujuLoginStep(deployment.juju_account)]
+    if deployment.region_ctrl_juju_controller:
+        login_steps.append(
+            JujuLoginStep(
+                deployment.region_ctrl_juju_account,
+                deployment.region_ctrl_juju_controller.name,
+            ),
+        )
+
+    run_plan(login_steps, console, show_hints)
+
     jhelper = deployment.get_juju_helper()
     jhelper_keystone = deployment.get_juju_helper(keystone=True)
     if not jhelper.model_exists(OPENSTACK_MODEL):
@@ -2097,18 +2179,6 @@ def configure_cmd(
         raise click.ClickException("Please run `sunbeam cluster bootstrap` first")
     # Check if the node is a network node
     node = client.cluster.get_node_info(name)
-
-    plan = [
-        AddManifestStep(deployment, manifest_path),
-        JujuLoginStep(deployment.juju_account),
-    ]
-    if deployment.region_ctrl_juju_controller:
-        plan.append(
-            JujuLoginStep(
-                deployment.region_ctrl_juju_account,
-                deployment.region_ctrl_juju_controller.name,
-            ),
-        )
 
     admin_credentials = retrieve_admin_credentials(
         jhelper_keystone, deployment, OPENSTACK_MODEL
@@ -2121,6 +2191,37 @@ def configure_cmd(
     tfhelper.env = (tfhelper.env or {}) | admin_credentials
     answer_file = tfhelper.path / "config.auto.tfvars.json"
 
+    bgp = manifest.core.config.active_bgp
+    network_settings = None
+    if bgp:
+        network_nodes = sorted(
+            host["name"] for host in client.cluster.list_nodes_by_role("network")
+        )
+        if not network_nodes:
+            raise click.ClickException("Manual BGP requires at least one network node")
+        for host in network_nodes:
+            _validate_bgp_host(manifest, host, True)
+        network_settings = LocalSetOpenStackNetworkAgentsStep(
+            client,
+            network_nodes,
+            jhelper,
+            deployment.openstack_machines_model,
+            manifest=manifest,
+        )
+    plan: list[BaseStep] = [
+        ConfigureBGPIntentStep(
+            deployment,
+            client,
+            manifest,
+            jhelper,
+            jhelper_keystone,
+            state_key=LOCAL_BGP_INTENT_KEY,
+            provider="manual",
+            network_settings=network_settings,
+            allow_additions=True,
+        ),
+        AddManifestStep(deployment, manifest_path),
+    ]
     plan.append(
         LocalUserQuestions(
             client,
@@ -2129,6 +2230,8 @@ def configure_cmd(
             accept_defaults=accept_defaults,
         )
     )
+    if network_settings is not None:
+        plan.append(network_settings)
 
     if "compute" in node["role"]:
         tfhelper_hypervisor = deployment.get_tfhelper("hypervisor-plan")
@@ -2157,18 +2260,19 @@ def configure_cmd(
                 deployment.openstack_machines_model,
             )
         )
-        plan.append(
-            LocalSetOpenStackNetworkAgentsStep(
-                client,
-                name,
-                jhelper,
-                deployment.openstack_machines_model,
-                # Accept preseed file but do not allow 'accept_defaults' as nic
-                # selection may vary from machine to machine and is potentially
-                # destructive if it takes over an unintended nic.
-                manifest=manifest,
+        if not bgp:
+            plan.append(
+                LocalSetOpenStackNetworkAgentsStep(
+                    client,
+                    name,
+                    jhelper,
+                    deployment.openstack_machines_model,
+                    # Accept preseed file but do not allow 'accept_defaults' as nic
+                    # selection may vary from machine to machine and is potentially
+                    # destructive if it takes over an unintended nic.
+                    manifest=manifest,
+                )
             )
-        )
         plan.append(TerraformInitStep(microovn_tfhelper))
         plan.append(
             ReapplyMicroOVNTerraformPlanStep(
@@ -2195,7 +2299,23 @@ def configure_cmd(
             ),
         ]
     )
-    run_plan(plan, console, show_hints)
+    if network_settings is not None:
+        plan.append(
+            MarkBGPProviderStep(
+                deployment,
+                client,
+                jhelper,
+                network_nodes,
+                next(iter(manifest.core.config.external_networks or {})),
+                network_settings,
+            )
+        )
+
+    results = run_plan(plan, console, show_hints)
+    if network_settings and (result := results.get(MarkBGPProviderStep.__name__)):
+        record_bgp_configuration(client, LOCAL_BGP_INTENT_KEY, network_settings, result)
+    if message := get_step_message(results, MarkBGPProviderStep):
+        console.print(message)
     dashboard_url = retrieve_dashboard_url(jhelper_keystone)
     console.print("The cloud has been configured for sample usage.")
     console.print(

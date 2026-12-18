@@ -36,6 +36,8 @@ from sunbeam.core.juju import (
 )
 from sunbeam.core.manifest import Manifest
 from sunbeam.provider.common import nic_utils
+from sunbeam.provider.common.bgp import prepare_intent
+from sunbeam.provider.local.bgp import INTENT_KEY, resolve_hosts
 from sunbeam.steps import hypervisor, microovn
 from sunbeam.steps.cluster_status import ClusterStatusStep
 from sunbeam.steps.clusterd import CLUSTERD_PORT
@@ -71,7 +73,7 @@ class LocalSetExternalNetworkUnitsOptionsStep(SetExternalNetworkUnitsOptionsStep
     def __init__(
         self,
         client: Client,
-        name: str,
+        name: str | list[str],
         jhelper: JujuHelper,
         model: str,
         join_mode: bool = False,
@@ -79,7 +81,7 @@ class LocalSetExternalNetworkUnitsOptionsStep(SetExternalNetworkUnitsOptionsStep
     ):
         super().__init__(
             client,
-            [name],
+            name,
             jhelper,
             model,
             manifest,
@@ -299,6 +301,29 @@ class LocalSetExternalNetworkUnitsOptionsStep(SetExternalNetworkUnitsOptionsStep
             )
 
 
+class PrepareLocalBGPIntentStep(BaseStep):
+    """Enforce the manual BGP deployment intent before writing the manifest."""
+
+    def __init__(self, client: Client, manifest: Manifest):
+        super().__init__("Validate manual BGP intent", "Validating manual BGP intent")
+        self.client = client
+        self.manifest = manifest
+
+    def run(self, context: StepContext) -> Result:
+        """Validate the manual BGP intent before applying the manifest."""
+        try:
+            prepare_intent(
+                self.client,
+                self.manifest,
+                control_plane_exists=self.client.cluster.check_sunbeam_bootstrapped(),
+                state_key=INTENT_KEY,
+                provider="manual",
+            )
+        except ValueError as exc:
+            return Result(ResultType.FAILED, str(exc))
+        return Result(ResultType.COMPLETED)
+
+
 class LocalSetOpenStackNetworkAgentsStep(
     LocalSetExternalNetworkUnitsOptionsStep, OpenstackNetworkAgentsUnitGetterMixin
 ):
@@ -306,6 +331,46 @@ class LocalSetOpenStackNetworkAgentsStep(
     DISPLAY_NAME = "network agents"
     ACTION = "set-network-agents-local-settings"
     SUPPORTS_CHASSIS_AS_GW = True
+
+    bgp_settings: dict[str, dict]
+
+    def has_prompts(self) -> bool:
+        """Use operator-provisioned uplinks in BGP mode."""
+        return not (self.manifest and self.manifest.core.config.active_bgp)
+
+    def is_skip(self, context: StepContext) -> Result:
+        """Prepare the fabric and temporary provider mappings before any action."""
+        self.bgp_settings = {}
+        if not self.manifest or not (bgp := self.manifest.core.config.active_bgp):
+            return super().is_skip(context)
+        physnet = next(iter(self.manifest.core.config.external_networks or {}))
+        provider_bridge = self._create_bridge_name(physnet)
+        try:
+            settings = resolve_hosts(bgp)
+            for name in self.names:
+                if not self.needs_external_nic(name):
+                    continue
+                if name not in settings:
+                    raise ValueError(f"{name}: missing manual BGP host settings")
+                self.bgp_settings[name] = settings[name]
+                [uplink] = settings[name]["uplinks"]
+                bridge = uplink["bridge"]
+                interface = uplink["interface"]
+                if bridge in {provider_bridge, physnet}:
+                    raise ValueError(
+                        f"{name}: BGP bridge conflicts with the provider mapping"
+                    )
+                self.bridge_mappings[name] = (
+                    f"{provider_bridge}:{physnet} "
+                    f"{bridge}:{bridge}:{interface}:existing"
+                )
+        except ValueError as exc:
+            return Result(ResultType.FAILED, str(exc))
+        return super().is_skip(context)
+
+    def _network_action_parameters(self, name: str) -> dict[str, str]:
+        settings = self.bgp_settings.get(name)
+        return {"bgp-bridge-config": json.dumps(settings)} if settings else {}
 
     def needs_external_nic(self, host: str) -> bool:
         """Only network nodes need an external NIC for network agents."""

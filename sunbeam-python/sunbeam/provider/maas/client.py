@@ -324,6 +324,7 @@ def _convert_raw_machine(machine_raw: dict, root_disk: dict | None) -> dict:
                 "type": interface.get("type"),
                 "params": interface.get("params") or {},
                 "parents": interface.get("parents") or [],
+                "links": interface.get("links") or [],
             }
         )
 

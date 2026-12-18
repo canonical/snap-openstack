@@ -536,6 +536,10 @@ class SetExternalNetworkUnitsOptionsStep(BaseStep, UnitGetterMixin):
             mapping_parts.append(f"{self._create_bridge_name(physnet)}:{physnet}:{nic}")
         return " ".join(mapping_parts)
 
+    def _network_action_parameters(self, name: str) -> dict[str, str]:
+        """Return additional per-unit settings for this provider."""
+        return {}
+
     def run(self, context: StepContext) -> Result:
         """Apply individual unit settings."""
         for name in self.names:
@@ -552,7 +556,9 @@ class SetExternalNetworkUnitsOptionsStep(BaseStep, UnitGetterMixin):
             self.machine_id = str(node.get("machineid"))
             unit = self.get_unit(name)
 
-            action_params: dict[str, str | bool] = {}
+            action_params: dict[str, str | bool] = dict(
+                self._network_action_parameters(name)
+            )
             if bridge_mapping is not None:
                 action_params["bridge-mapping"] = bridge_mapping
             if self.SUPPORTS_CHASSIS_AS_GW:
@@ -565,8 +571,8 @@ class SetExternalNetworkUnitsOptionsStep(BaseStep, UnitGetterMixin):
                     self.ACTION,
                     action_params=action_params,
                 )
-            except (ActionFailedException, TimeoutError):
-                _message = f"Unable to set {name!r} configuration"
+            except (ActionFailedException, TimeoutError) as exc:
+                _message = f"Unable to set {name!r} configuration: {exc}"
                 LOG.debug(_message, exc_info=True)
                 return Result(ResultType.FAILED, _message)
         return Result(ResultType.COMPLETED)

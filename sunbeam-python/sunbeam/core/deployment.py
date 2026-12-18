@@ -9,6 +9,7 @@ import shutil
 from typing import TYPE_CHECKING, Type
 from urllib.request import proxy_bypass
 
+import click
 import pydantic
 import yaml
 from snaphelpers import Snap
@@ -37,6 +38,7 @@ from sunbeam.core.manifest import (
     StorageInstanceManifest,
     StorageManifest,
     embedded_manifest_path,
+    enable_neutron_bgp,
 )
 from sunbeam.core.openstack import REGION_CONFIG_KEY
 from sunbeam.core.proxy import patch_process_env, should_bypass
@@ -339,6 +341,20 @@ class Deployment(pydantic.BaseModel):
         features = manifest_data.pop("features", {})
         storage = manifest_data.pop("storage", {})
         manifest = Manifest.model_validate(manifest_data)
+        if manifest.core.config.active_bgp is not None and self.type not in {
+            "maas",
+            "local",
+        }:
+            raise click.ClickException("BGP requires a MAAS or manual deployment")
+        if bgp := manifest.core.config.active_bgp:
+            if self.type == "local":
+                if not bgp.hosts:
+                    raise click.ClickException(
+                        "Manual BGP requires core.config.bgp.hosts"
+                    )
+            if self.type == "maas" and bgp.hosts is not None:
+                raise click.ClickException("MAAS derives BGP hosts from its inventory")
+            enable_neutron_bgp(manifest)
         if features:
             manifest.features = self.parse_feature_manifest(features)
         if storage:
