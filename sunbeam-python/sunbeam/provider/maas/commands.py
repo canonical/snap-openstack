@@ -105,6 +105,7 @@ from sunbeam.provider.maas.steps import (
     MaasDeployK8SApplicationStep,
     MaasDeployMachinesStep,
     MaasEndpointsConfigurationStep,
+    MaasEnsurePinnedEndpointIPPoolsStep,
     MaasRemoveDeploymentCredentialsStep,
     MaasRemoveMachineFromClusterdStep,
     MaasSaveClusterdCredentialsStep,
@@ -799,6 +800,15 @@ def deploy(
     )
     plan2.append(MaasCreateLoadBalancerIPPoolsStep(deployment, client, maas_client))
     plan2.append(
+        MaasEnsurePinnedEndpointIPPoolsStep(
+            deployment,
+            client,
+            maas_client,
+            jhelper,
+            deployment.openstack_machines_model,
+        )
+    )
+    plan2.append(
         EnsureCiliumDeviceByHostStep(
             deployment,
             client,
@@ -910,6 +920,15 @@ def deploy(
             maas_client,
             manifest,
             accept_defaults=accept_defaults,
+        )
+    )
+    plan2.append(
+        MaasEnsurePinnedEndpointIPPoolsStep(
+            deployment,
+            client,
+            maas_client,
+            jhelper,
+            deployment.openstack_machines_model,
         )
     )
     plan2.append(

@@ -387,6 +387,8 @@ class TestEnsureL2AdvertisementByHostStep:
         )
         step.kube = Mock()
         step.kubeconfig = Mock()
+        # No pinned endpoint IPs pool unless a test says otherwise
+        step._get_ip_address_pools = Mock(return_value=[pool])
         return step
 
     @pytest.fixture(autouse=True)
@@ -803,6 +805,7 @@ def test_get_outdated_l2_advertisement(
         raise RuntimeError(f"Node {node['name']} has no interface in network space")
 
     step._get_interface = Mock(side_effect=_get_interface)
+    step._get_ip_address_pools = Mock(return_value=["test-pool"])
 
     outdated_res, deleted_res = step._get_outdated_resources(nodes, kube)
 
@@ -1228,6 +1231,16 @@ class TestDeployK8SApplicationStep:
 
     def test_get_k8s_config_tfvars_does_not_manage_cluster_annotations(self, step):
         assert "cluster-annotations" not in step._get_k8s_config_tfvars()
+
+    def test_get_k8s_config_tfvars_excludes_pinned_endpoint_ips(self, step):
+        step._get_loadbalancer_range = Mock(return_value="10.0.0.10-10.0.0.20")
+        with patch(
+            "sunbeam.steps.k8s.get_pinned_endpoint_ips",
+            return_value={"internal": ipaddress.ip_address("10.0.0.10")},
+        ) as pinned:
+            config = step._get_k8s_config_tfvars()
+        pinned.assert_called_once_with(step.client, step.manifest)
+        assert config["load-balancer-cidrs"] == "10.0.0.11-10.0.0.20"
 
     def test_shared_endpoint_pool_preseeds_loadbalancer(self, step, basic_client):
         addresses = "192.0.2.25-192.0.2.40"

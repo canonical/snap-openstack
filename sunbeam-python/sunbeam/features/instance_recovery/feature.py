@@ -28,7 +28,10 @@ from sunbeam.features.interface.v1.openstack import (
 )
 from sunbeam.provider.maas.client import MaasClient
 from sunbeam.provider.maas.deployment import is_maas_deployment
-from sunbeam.provider.maas.steps import MaasCreateLoadBalancerIPPoolsStep
+from sunbeam.provider.maas.steps import (
+    MaasCreateLoadBalancerIPPoolsStep,
+    MaasEnsurePinnedEndpointIPPoolsStep,
+)
 from sunbeam.steps.hypervisor import ReapplyHypervisorTerraformPlanStep
 from sunbeam.steps.juju import RemoveSaasApplicationsStep
 from sunbeam.steps.k8s import (
@@ -158,6 +161,13 @@ class InstanceRecoveryFeature(OpenStackControlPlaneFeature):
             plan2.extend(
                 [
                     MaasCreateLoadBalancerIPPoolsStep(deployment, client, maas_client),
+                    MaasEnsurePinnedEndpointIPPoolsStep(
+                        deployment,
+                        client,
+                        maas_client,
+                        jhelper,
+                        deployment.openstack_machines_model,
+                    ),
                     EnsureCiliumDeviceByHostStep(
                         deployment,
                         client,
