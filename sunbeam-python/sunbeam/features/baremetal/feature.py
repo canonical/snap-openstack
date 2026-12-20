@@ -249,7 +249,7 @@ class BaremetalFeature(OpenStackControlPlaneFeature):
 
         manifest = deployment.get_manifest(manifest_path)
         feature = manifest.get_feature(self.name)
-        if feature:
+        if feature and feature.config:
             config = feature.config
         else:
             config = BaremetalFeatureConfig()

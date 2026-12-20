@@ -279,6 +279,43 @@ class TestBaremetalFeature:
         }
         assert extra_tfvars == expected_tfvars
 
+    @staticmethod
+    def _invoke_enable(ironic, deployment):
+        enable_ctx = click.Context(click.Command("enable"))
+        enable_ctx.params["manifest"] = None
+        with click.Context(ironic.enable_cmd, parent=enable_ctx, obj=deployment):
+            ironic.enable_cmd.callback(ironic, show_hints=False)
+
+    @pytest.mark.parametrize(
+        "feature_manifest",
+        [None, Mock(config=None)],
+        ids=["no-feature-manifest", "feature-manifest-without-config"],
+    )
+    @patch.object(ironic_feature.BaremetalFeature, "enable_feature")
+    def test_enable_uses_default_config(self, mock_enable, feature_manifest):
+        deployment = MagicMock()
+        deployment.get_manifest.return_value.get_feature.return_value = feature_manifest
+        ironic = ironic_feature.BaremetalFeature()
+
+        self._invoke_enable(ironic, deployment)
+
+        config = mock_enable.call_args.args[1]
+        assert config == feature_config.BaremetalFeatureConfig()
+        assert config.switchconfigs is None
+
+    @patch.object(ironic_feature.BaremetalFeature, "enable_feature")
+    def test_enable_uses_manifest_config(self, mock_enable):
+        manifest_config = feature_config.BaremetalFeatureConfig(shards=["foo"])
+        deployment = MagicMock()
+        deployment.get_manifest.return_value.get_feature.return_value = Mock(
+            config=manifest_config
+        )
+        ironic = ironic_feature.BaremetalFeature()
+
+        self._invoke_enable(ironic, deployment)
+
+        assert mock_enable.call_args.args[1] is manifest_config
+
 
 class TestStandaloneCommandsInfraGate:
     """Standalone baremetal commands run the INFRA_APPS gate.
